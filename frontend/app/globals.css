@@ -115,6 +115,7 @@ button { cursor: pointer; }
   background: none; border: 1px solid transparent; padding: 8px 10px; border-radius: 10px; color: inherit;
 }
 .run { flex: none; width: 100%; }
+.run:disabled { opacity: 0.55; cursor: default; }
 .sb-text { min-width: 0; display: flex; flex-direction: column; }
 .sb-text b { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-text small { color: var(--muted); font: 400 11px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

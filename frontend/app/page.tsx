@@ -197,7 +197,8 @@ export default function Home() {
   const [activePair, setActivePair] = useState(0);
   const [waves, setWaves] = useState<any[][]>([]);
   const [tab, setTab] = useState<"pairs" | "diff" | "sigs">("pairs");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false); // a migration is running
+  const [loading, setLoading] = useState(false); // a past run is being opened
   const [error, setError] = useState("");
   const [health, setHealth] = useState<any>(null);
   const [token, setTokenState] = useState("");
@@ -242,9 +243,12 @@ export default function Home() {
     loadHistory();
     const saved = localStorage.getItem("pg.sidebar");
     setCollapsed(saved ? saved === "1" : window.innerWidth < 860);
-    setProjects(load<Project[]>("pg.projects", []));
+    const savedProjects = load<Project[]>("pg.projects", []);
+    setProjects(savedProjects);
     setRunProject(load<Record<string, string>>("pg.runProject", {}));
-    setActiveProject(load<string | null>("pg.activeProject", null));
+    // Fill in the form too, or saving the project would overwrite it with an empty one.
+    const current = savedProjects.find((p) => p.id === load<string | null>("pg.activeProject", null));
+    if (current) selectProject(current);
   }, [loadHistory]);
 
   /* elapsed timer while a run is live */
@@ -336,20 +340,20 @@ export default function Home() {
   }
 
   async function loadPastRun(id: string) {
-    setPastRunId(id);
-    setBusy(true);
+    setLoading(true);
+    setPastRunId(null); setReport(null); setStage(-1); setFailed(false); setElapsed(0); setActivePair(0);
+    setRows([]); setDiff(""); setPairs([]); setWaves([]); setError("");
     try {
       const r = await fetchReport(id);
+      setPastRunId(id);
       setReport(r);
-      setRows([]); setDiff(""); setPairs([]); setWaves([]); setError("");
       setStage(5);
       setFailed(r?.status === "failed");
-      setActivePair(0);
       await loadCode(id);
     } catch (err: any) {
-      setError(err.message);
+      setError(`Could not open run ${id}: ${err.message}`);
     } finally {
-      setBusy(false);
+      setLoading(false);
     }
   }
 
@@ -457,7 +461,8 @@ export default function Home() {
               type="button"
               className={`run${pastRunId === h.run_id ? " on" : ""}`}
               onClick={() => loadPastRun(h.run_id)}
-              title={`${h.run_id} · ${h.status}`}
+              disabled={busy || loading}
+              title={busy ? "Available when the current migration has finished" : `${h.run_id} · ${h.status}`}
             >
               <span className={`dot ${h.status}`} />
               <span className="sb-text">
@@ -511,7 +516,7 @@ export default function Home() {
             <label>Branch
               <input type="text" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="default branch" />
             </label>
-            <button className="go" disabled={busy} type="submit">
+            <button className="go" disabled={busy || loading} type="submit">
               {busy ? <><span className="spin" />Migrating…</> : "Start C → Rust"}
             </button>
             <label className="wide">Migration instruction
@@ -570,7 +575,7 @@ export default function Home() {
               <span>
                 {report.status === "success" && "Migration complete. The Rust crate builds and its tests are green."}
                 {report.status === "partial" && "Partly migrated. Some steps were flagged for a human to review."}
-                {report.status === "failed" && "Migration did not finish cleanly. Check the live agent log below."}
+                {report.status === "failed" && "Migration did not finish cleanly. See the details below."}
               </span>
               {report.pr_url && <a href={report.pr_url} target="_blank" rel="noreferrer">Open pull request →</a>}
             </div>

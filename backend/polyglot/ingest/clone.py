@@ -24,7 +24,7 @@ async def clone_repo(repo_url: str, ref: str, dest: Path) -> Path:
     if local.exists():
         repo_url = str(local.resolve())  # git runs from another folder
     args = ["clone", "--depth", "1"]
-    if ref and "://" in repo_url:
+    if ref:
         args += ["--branch", ref]
     try:
         await git.git(dest.parent, *args, "--", repo_url, str(dest.resolve()))

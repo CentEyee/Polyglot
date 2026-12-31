@@ -2,7 +2,7 @@
 
 **An autonomous agent that migrates C/C++ repositories to safe Rust.** Give it a repo. It maps the code, plans the migration, translates it file by file, runs `cargo test`, repairs what breaks, and hands you a Rust crate to review, optionally as a GitHub pull request.
 
-Built for the Nebius × NVIDIA Global AI Hackathon, track **Best Apps and Agents**. Live UI: https://polyglot-seven-sepia.vercel.app (needs an API token, see [Security](#security)).
+Built for the Nebius × NVIDIA Global AI Hackathon, track **Best Apps and Agents**. Live UI: https://polyglot-seven-sepia.vercel.app (private: starting a migration needs the owner's API token; to use PolyGlot yourself, [run your own copy](#quick-start)).
 
 **Contents:** [Why](#why) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Using the UI](#using-the-ui) · [Configuration](#configuration) · [API](#api) · [Headless runs](#headless-runs) · [Security](#security) · [Deployment](#deployment) · [Development](#development) · [Limitations](#limitations) · [Troubleshooting](#troubleshooting)
 
@@ -31,14 +31,14 @@ repo ─► ingest ─► analyze ─► research ─► plan ─► translate �
 | 3. Research | Search Rust migration docs with Tavily and extract C → Rust mappings (skipped without a key) | `research/tavily.py` |
 | 4. Plan | The deep model proposes steps; the plan is checked against the real graph | `planner/` |
 | 5. Translate | Independent steps run in parallel "waves"; each step is its own git commit | `executor/` |
-| 6. Verify | Run `cargo test`, repair (4 rounds by default), then revert what still fails | `verify/loop.py` |
+| 6. Verify | Run `cargo test`, repair (4 rounds by default), then revert the modules that still have errors. Warnings alone never cause a revert | `verify/loop.py` |
 | 7. Deliver | Save the report, diff and side-by-side code; open a PR if asked | `orchestrator.py`, `vcs/pr.py` |
 
 A `.c` file and its matching header become one Rust module. Files with the same name in different folders stay separate (`net/util.c` → `net_util.rs`), and names Rust reserves get a prefix (`type.c` → `mod_type.rs`).
 
 ### Models
 
-All model calls go through [Nebius Token Factory](https://api.tokenfactory.nebius.com/v1). Each job uses the smallest model suited to it, and a rejected translation is retried on the next size up.
+All model calls go through [Nebius Token Factory](https://api.tokenfactory.nebius.com/v1). There are three tiers, each with its own setting. A rejected translation is retried on the next tier up.
 
 | Tier | Model | Used for |
 |---|---|---|
@@ -46,9 +46,9 @@ All model calls go through [Nebius Token Factory](https://api.tokenfactory.nebiu
 | Balanced | Nemotron 3.5 Super VL | Most translation, extracting mappings, the first repair |
 | Fast | Nemotron 3.5 Lightning | Low-risk steps |
 
-The Nemotron 3 models (Ultra, Super and Nano) used at first were [retired by Nebius](https://docs.tokenfactory.nebius.com/model-deprecations-december-2026) in December 2026, and its recommended replacement for both Ultra and Super is the same model. Any other Token Factory model can be set for each tier, see [Configuration](#configuration).
+The Nemotron 3 models (Ultra, Super and Nano) used at first were [retired by Nebius](https://docs.tokenfactory.nebius.com/model-deprecations-december-2026) in December 2026, and its recommended replacement for both Ultra and Super is the same model. Until you set a larger one for `LLM_DEEP`, moving from Balanced to Deep is just another attempt with the same model. Any other Token Factory model can be set for each tier, see [Configuration](#configuration).
 
-Test files in the C repo are run for the baseline but not translated, unless you ask for it. The model writes new Rust tests instead.
+The C repo's `make test` is run for the baseline, but its test files are not translated unless you ask for it (or other code includes them). The model writes new Rust tests instead.
 
 ### Run results
 
@@ -99,9 +99,9 @@ It should show `"token_factory": true`, meaning a Nebius key is loaded (the key 
 4. Tick the pull request box if you want one. This needs `GITHUB_TOKEN` on the server. A second box also translates the C test files, which uses more credit.
 5. Click **Start C → Rust** and follow the live log.
 
-When the run finishes you get three views: **C vs Rust** side by side, the **Git diff**, and a **Signatures** table matching C functions to Rust ones. Past runs stay in the sidebar, and **projects** save a repo and its settings in your browser.
+When the run finishes you get three views: **C vs Rust** side by side, the **Git diff**, and a **Signatures** table matching C functions to Rust ones. Finished runs are listed under **History** in the sidebar, and **projects** save a repo and its settings in your browser.
 
-The example, `examples/c-satadd`, is a tiny library whose additions and subtractions must clamp at `INT_MAX`/`INT_MIN` instead of overflowing.
+The example, `examples/c-satadd`, is a tiny library whose saturating add and subtract must clamp at `INT_MAX`/`INT_MIN` instead of overflowing.
 
 ## Configuration
 
@@ -128,7 +128,7 @@ The frontend has one setting, `NEXT_PUBLIC_API_URL` (default `http://localhost:8
 
 ## API
 
-Every route except `/health` needs the header `Authorization: Bearer <API_TOKEN>`. FastAPI serves interactive docs at `/docs`.
+Every route in this table except `/health` needs the header `Authorization: Bearer <API_TOKEN>`. FastAPI's generated API reference at `/docs` is public, but its "Try it out" buttons cannot send the token, so use `curl` for real requests.
 
 | Route | Returns |
 |---|---|
@@ -149,7 +149,7 @@ curl -X POST http://localhost:8000/runs \
   -d '{"repo_url": "https://github.com/owner/repo", "open_pr": false}'
 ```
 
-Optional fields: `ref` (branch or tag, default: the repo's default branch), `instruction`, `max_repair_iters` (default 4), `open_pr` and `include_tests` (both default false).
+Optional fields: `ref` (branch or tag, default: the repo's default branch; pull requests for a tag go to the default branch), `instruction`, `max_repair_iters` (default 4), `open_pr` and `include_tests` (both default false).
 
 ## Headless runs
 
@@ -165,7 +165,7 @@ Events are printed as JSON lines, and `out/` receives `report.json` and `migrati
 python eval/benchmark.py
 ```
 
-Both call the real models and use credit.
+Both call the real models and use credit. They read the same settings as the API, including `SANDBOX`, but don't need `API_TOKEN`.
 
 ## Security
 
@@ -205,7 +205,7 @@ make test                      # backend tests: no network, no API keys
 cd frontend && npm run build   # type-check and build the UI
 ```
 
-GitHub Actions runs both, plus the C example's tests and a Docker build, on every pull request.
+GitHub Actions runs both, plus the C example's tests and a Docker build, on every pull request and every push to `main`.
 
 ```
 backend/polyglot/
@@ -251,7 +251,7 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/HACKATHON.md
 | `repo_url must be an https:// URL…` | Use an `https://` URL, or set `ALLOW_LOCAL_REPOS=true` on your own machine |
 | `branch '…' does not exist in this repo` | Leave the branch empty to use the default |
 | ``The model `…` does not exist`` | Nebius retired it. Set `LLM_DEEP`, `LLM_BALANCED` and `LLM_FAST` to current Token Factory models |
-| UI shows **API offline** | Check `NEXT_PUBLIC_API_URL`, and that `CORS_ORIGINS` contains the UI's exact address |
+| UI shows **API offline** | Wait a minute and click **refresh**: the backend may be restarting or waking up. If it stays offline, check `NEXT_PUBLIC_API_URL`, and that `CORS_ORIGINS` contains the UI's exact address |
 | `no pull request opened: …` | Tests were not clean, or `GITHUB_TOKEN` is not set |
 
 ## License
