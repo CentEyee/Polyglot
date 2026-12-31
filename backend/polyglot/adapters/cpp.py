@@ -33,15 +33,17 @@ FUNC_DECL = re.compile(
     r"[\w:\s\*&<>,]+?\s+(\w+)\s*\(([^;{]*)\)\s*;",
     re.M,
 )
-COMMENT_BLOCK = re.compile(r"/\*.*?\*/", re.S)
-COMMENT_LINE = re.compile(r"//.*?$", re.M)
-STRING = re.compile(r'"(?:\\.|[^"\\])*"')
+# One pass, so that quotes inside comments and // inside strings are not mistaken for each other.
+NOISE = re.compile(r"""/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+'""", re.S)
 
 
 def strip_noise(source: str) -> str:
-    source = COMMENT_BLOCK.sub(" ", source)
-    source = COMMENT_LINE.sub(" ", source)
-    return STRING.sub('""', source)
+    """Blank out comments and literals, keeping line breaks."""
+    def blank(m: re.Match[str]) -> str:
+        text = m.group(0)
+        return '""' if text[0] == '"' else "0" if text[0] == "'" else " " + "\n" * text.count("\n")
+
+    return NOISE.sub(blank, source)
 
 
 HEADER_EXT = {".h", ".hh", ".hpp", ".hxx"}

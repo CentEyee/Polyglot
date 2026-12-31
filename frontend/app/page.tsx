@@ -44,7 +44,7 @@ function describe(e: RunEvent): Row | null {
   const d = e.data;
   switch (e.type) {
     case "ingest.done":
-      return { text: `Cloned ${d.language} → ${d.target}`, detail: `${d.files} files · ${String(d.sha).slice(0, 8)}`, tone: "ok" };
+      return { text: `Cloned ${d.language} → ${d.target}`, detail: `${d.files} files${d.skipped_tests ? `, ${d.skipped_tests} test files skipped` : ""} · ${String(d.sha).slice(0, 8)}`, tone: "ok" };
     case "baseline.done":
       return { text: `C baseline: ${d.passed} passed / ${d.failed} failed`, tone: d.ok ? "ok" : "warn" };
     case "graph.built":
@@ -56,7 +56,7 @@ function describe(e: RunEvent): Row | null {
         tone: d.verified ? "ok" : "warn",
       };
     case "plan.ready":
-      return { text: `Ultra plan: ${d.waves?.length || 0} wave(s)`, detail: d.summary, tone: "ok" };
+      return { text: `Plan: ${d.waves?.length || 0} wave(s)`, detail: d.summary, tone: "ok" };
     case "crate.scaffolded":
       return { text: "Scaffolded rust-port crate", tone: "ok" };
     case "step.started":
@@ -185,9 +185,10 @@ function Diff({ text }: { text: string }) {
 export default function Home() {
   // run form
   const [repo, setRepo] = useState("");
-  const [ref, setRef] = useState("main");
+  const [ref, setRef] = useState("");
   const [instruction, setInstruction] = useState(DEFAULT_INSTRUCTION);
   const [openPr, setOpenPr] = useState(false);
+  const [includeTests, setIncludeTests] = useState(false);
   // run state
   const [rows, setRows] = useState<Row[]>([]);
   const [report, setReport] = useState<any>(null);
@@ -213,7 +214,7 @@ export default function Home() {
   const [runProject, setRunProject] = useState<Record<string, string>>({});
   const [scope, setScope] = useState<"all" | "project">("all");
   const [showNew, setShowNew] = useState(false);
-  const [draft, setDraft] = useState({ name: "", repo: "", ref: "main" });
+  const [draft, setDraft] = useState({ name: "", repo: "", ref: "" });
 
   const startedAt = useRef(0);
   const timelineRef = useRef<HTMLOListElement | null>(null);
@@ -284,14 +285,14 @@ export default function Home() {
       id: Math.random().toString(36).slice(2, 10),
       name: draft.name.trim() || "Untitled project",
       repo: draft.repo.trim(),
-      ref: draft.ref.trim() || "main",
+      ref: draft.ref.trim(),
       instruction,
     };
     const next = [p, ...projects];
     setProjects(next);
     save("pg.projects", next);
     selectProject(p);
-    setDraft({ name: "", repo: "", ref: "main" });
+    setDraft({ name: "", repo: "", ref: "" });
     setShowNew(false);
   }
 
@@ -360,7 +361,7 @@ export default function Home() {
     startedAt.current = Date.now();
     setElapsed(0);
     try {
-      const id = await startRun({ repo_url: repo, ref, instruction, open_pr: openPr });
+      const id = await startRun({ repo_url: repo, ref, instruction, open_pr: openPr, include_tests: includeTests });
       if (activeProject) {
         const map = { ...runProject, [id]: activeProject };
         setRunProject(map);
@@ -489,15 +490,14 @@ export default function Home() {
               <p className="kicker">C → Rust · memory-safe migration</p>
               <h1>Autonomous <em>C → Rust</em> migration</h1>
               <p className="sub">
-                Point it at a C repository. Nemotron Ultra plans the include DAG, Super and Nano rewrite
+                Point it at a C repository. Nemotron plans the include DAG and rewrites
                 translation units in parallel, cargo test loops until green, and you get a reviewable Rust
                 crate, side by side with the C it came from.
               </p>
             </div>
             <div className="chips">
-              <span className="chip"><b>Ultra</b> plans</span>
-              <span className="chip"><b>Super</b> rewrites</span>
-              <span className="chip"><b>Nano</b> low-risk</span>
+              <span className="chip"><b>Nemotron Super</b> plans and rewrites</span>
+              <span className="chip"><b>Nemotron Lightning</b> low-risk</span>
               <span className="chip"><b>Tavily</b> mappings</span>
               <span className="chip"><b>Jobs</b> sandbox</span>
             </div>
@@ -509,7 +509,7 @@ export default function Home() {
                 placeholder="https://github.com/owner/repo  or  /path/to/examples/c-satadd" />
             </label>
             <label>Branch
-              <input type="text" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="main" />
+              <input type="text" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="default branch" />
             </label>
             <button className="go" disabled={busy} type="submit">
               {busy ? <><span className="spin" />Migrating…</> : "Start C → Rust"}
@@ -527,6 +527,10 @@ export default function Home() {
             <label className="check wide">
               <input type="checkbox" checked={openPr} onChange={(e) => setOpenPr(e.target.checked)} />
               Open a GitHub pull request when cargo test is clean (needs GITHUB_TOKEN)
+            </label>
+            <label className="check wide">
+              <input type="checkbox" checked={includeTests} onChange={(e) => setIncludeTests(e.target.checked)} />
+              Also translate the C test files (uses more credit)
             </label>
           </form>
 
@@ -689,7 +693,7 @@ export default function Home() {
               <input type="text" value={draft.repo} onChange={(e) => setDraft({ ...draft, repo: e.target.value })} placeholder="https://github.com/owner/repo" />
             </label>
             <label>Branch
-              <input type="text" value={draft.ref} onChange={(e) => setDraft({ ...draft, ref: e.target.value })} placeholder="main" />
+              <input type="text" value={draft.ref} onChange={(e) => setDraft({ ...draft, ref: e.target.value })} placeholder="default branch" />
             </label>
             <div className="modal-actions">
               <button type="button" className="ghost-btn" onClick={() => setShowNew(false)}>Cancel</button>

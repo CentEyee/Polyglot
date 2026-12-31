@@ -1,4 +1,4 @@
-"""Pipeline: ingest → baseline C tests → AST graph → Tavily research → Nemotron Ultra plan
+"""Pipeline: ingest → baseline C tests → AST graph → Tavily research → Nemotron plan
 → parallel C→Rust translation → cargo test/repair → report → PR."""
 from __future__ import annotations
 
@@ -53,10 +53,14 @@ async def run_migration(
             settings=settings, sandbox=sandbox or make_sandbox(settings.sandbox),
         )
         ctx.base_sha = await git.head(root)
-        for rel in adapter.source_files(root):
+        base_branch = (await git.git(root, "rev-parse", "--abbrev-ref", "HEAD")).strip()
+        if base_branch == "HEAD":  # a tag was checked out
+            base_branch = request.ref
+        ctx.graph = build_graph(root, adapter, request.include_tests)
+        for rel in ctx.graph.files:
             ctx.originals[rel] = read_inside(root, rel)
         bus.emit("ingest.done", language=adapter.key, target=target.key, sha=ctx.base_sha,
-                 files=len(ctx.originals))
+                 files=len(ctx.originals), skipped_tests=len(adapter.source_files(root)) - len(ctx.originals))
 
         # Without cargo nothing can be verified, so stop before spending any tokens.
         probe = await ctx.sandbox.run(["cargo", "--version"], root, timeout=120)
@@ -72,7 +76,6 @@ async def run_migration(
         bus.emit("baseline.done", passed=ctx.baseline.passed, failed=ctx.baseline.failed,
                  errors=ctx.baseline.errors, ok=ctx.baseline.ok)
 
-        ctx.graph = build_graph(root, adapter)
         bus.emit("graph.built", files=len(ctx.graph.files), edges=len(ctx.graph.edges),
                  graph={"files": {k: v.model_dump() for k, v in ctx.graph.files.items()},
                         "edges": ctx.graph.edges})
@@ -134,7 +137,7 @@ async def run_migration(
             else:
                 try:
                     report.pr_url = await pull_request.open_pull_request(
-                        root, request.repo_url, request.ref or "main", f"polyglot/{run_id}",
+                        root, request.repo_url, base_branch, f"polyglot/{run_id}",
                         f"C→Rust: {request.instruction}", pr_body(request, ctx.plan, report), settings.github_token,
                     )
                 except Exception as e:  # the migration itself is still good

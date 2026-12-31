@@ -13,7 +13,7 @@ from polyglot.adapters.rust import RustAdapter
 from polyglot.config import Settings
 from polyglot.events import EventBus
 from polyglot.ingest.clone import clone_repo
-from polyglot.llm.client import extract_code
+from polyglot.llm.client import extract_code, extract_json
 from polyglot.models import MigrationRequest, Plan, PlanStep
 from polyglot.planner.dag import validate_and_repair
 from polyglot.sandbox.base import ExecResult, LocalSandbox
@@ -213,3 +213,77 @@ def test_cargo_output_doc_test_failure_and_empty_suite():
 async def test_bundled_example_can_be_cloned(tmp_path):
     root = await clone_repo(str(ROOT / "examples" / "c-satadd"), "", tmp_path / "c")
     assert (root / "src" / "satadd.c").is_file() and (root / ".git").is_dir()
+
+
+def test_only_files_with_errors_are_blamed(tmp_path):
+    src = tmp_path / "rust-port/src"
+    src.mkdir(parents=True)
+    for n in ("good", "bad", "dep"):
+        (src / f"{n}.rs").write_text("")
+    out = ("warning: unused variable: `x`\n --> src/good.rs:1:9\n  |\n\n"
+           "error[E0308]: mismatched types\n   --> src/bad.rs:3:5\nnote: function defined here\n   --> src/dep.rs:1:8\n\n"
+           "warning: unused import\n --> src/good.rs:2:1\n\nerror: could not compile `x` due to 1 previous error\n")
+    _, failures = RustAdapter().parse_test_output(out, tmp_path)
+    assert [f.files for f in failures] == [["rust-port/src/bad.rs"]]
+    out = ("warning: unused variable: `x`\n --> src/good.rs:1:9\n\ntest bad::tests::t ... FAILED\n\n"
+           "---- bad::tests::t stdout ----\n\nthread 'x' panicked at src/dep.rs:4:5:\nboom\n\n"
+           "test result: FAILED. 3 passed; 1 failed;\n")
+    _, failures = RustAdapter().parse_test_output(out, tmp_path)
+    assert [f.files for f in failures] == [["rust-port/src/bad.rs", "rust-port/src/dep.rs"]]
+
+
+async def test_errors_uncovered_by_a_revert_are_reverted_too(tmp_path):
+    repo = make_repo(tmp_path, {f"{n}.c": f"int {n}(void) {{ return 1; }}\n" for n in "abc"})
+
+    def result(root):
+        for n in "ab":
+            if (root / f"rust-port/src/{n}.rs").exists():
+                return ExecResult(101, f"warning: unused\n --> src/c.rs:1:1\nerror[E1]: bad\n --> src/{n}.rs:1:1\n")
+        return ExecResult(0, "test result: ok. 1 passed; 0 failed;\n")
+
+    report, ctx = await orchestrator.run_migration(
+        MigrationRequest(repo_url=str(repo)), settings(tmp_path),
+        scripted([{"id": n, "title": n, "files": [f"{n}.c"]} for n in "abc"]), EventBus(), sandbox=CargoSandbox(result))
+    assert ctx.flagged_steps == {"a", "b"} and report.status == "success"
+
+
+async def test_default_branch_is_used_whatever_its_name(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, {"a.c": "int a(void) { return 1; }\n"})
+    subprocess.run(["git", "branch", "-M", "trunk"], cwd=repo, check=True)
+    bases = []
+
+    async def fake_pr(root, url, base, *args):
+        bases.append(base)
+        return "https://example.invalid/pr/1"
+
+    monkeypatch.setattr(orchestrator.pull_request, "open_pull_request", fake_pr)
+    report, _ = await orchestrator.run_migration(
+        MigrationRequest(repo_url=f"file://{repo}", open_pr=True), settings(tmp_path, github_token="t"),
+        scripted([{"id": "A", "title": "A", "files": ["a.c"]}]), EventBus(), sandbox=OkSandbox())
+    assert report.status == "success" and bases == ["trunk"]
+    with pytest.raises(ValueError, match="leave it empty"):
+        await clone_repo(f"file://{repo}", "main", tmp_path / "c")
+
+
+async def test_test_files_are_skipped_unless_asked_for(tmp_path):
+    repo = make_repo(tmp_path, {
+        "a.c": '#include "testhelp.h"\nint a(void) { return 1; }\n', "testhelp.h": "int h(void);\n",
+        "latest.c": "int latest(void) { return 1; }\n", "tests/unity.c": "int u(void) { return 1; }\n",
+        "a_test.c": "int t(void) { return 1; }\n"})
+    for include, expected in ((False, {"a.c", "testhelp.h", "latest.c"}),
+                              (True, {"a.c", "testhelp.h", "latest.c", "tests/unity.c", "a_test.c"})):
+        _, ctx = await orchestrator.run_migration(
+            MigrationRequest(repo_url=str(repo), include_tests=include), settings(tmp_path / str(include)),
+            scripted([]), EventBus(), sandbox=OkSandbox())
+        assert set(ctx.originals) == set(ctx.graph.files) == expected
+
+
+def test_strings_comments_and_quotes_do_not_hide_functions():
+    src = ('const char *u = "http://x"; /* it\'s "quoted */\nint real(void) { return 1; }\n'
+           "char q = '\"';\nint after(void) { return '{'; }\n// don't\nint last(void) { return 2; }\n")
+    assert [s.name for s in CppAdapter().index_source(src, "x.c").symbols] == ["real", "after", "last"]
+
+
+def test_model_thinking_is_ignored():
+    assert extract_code("<think>\n```rust\nfn draft() {}\n```\n</think>\n```rust\nfn done() {}\n```") == "fn done() {}\n"
+    assert extract_json('<think>use {"a"}</think>Sure {ok}: ```json\n{"steps": [{"id": 1}]}\n```') == {"steps": [{"id": 1}]}

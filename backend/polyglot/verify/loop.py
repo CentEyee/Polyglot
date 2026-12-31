@@ -1,7 +1,7 @@
 """Phase 3: cargo test + self-correction.
 
 Baseline C tests are recorded first. After translation we run the Rust crate.
-Only NEW failures drive repairs. Super handles the first round, Ultra the rest.
+Only NEW failures drive repairs. The balanced model handles the first round, the deep model the rest.
 On exhaustion, implicated steps are reverted instead of shipping a red PR.
 """
 from __future__ import annotations
@@ -94,26 +94,27 @@ async def verify_and_repair(ctx: RunContext) -> tuple[TestSummary, int]:
         summary, failures, _, _ = await run_tests(ctx, rust=True)
 
     by_id = {s.id: s for s in ctx.plan.steps} if ctx.plan else {}
-    implicated = set()
-    for fl in _new_failures(ctx, failures):
-        for f in repair_targets(ctx, fl):
-            for sid, step in by_id.items():
-                if f in step.target_files:
-                    implicated.add(sid)
-    to_revert: set[str] = set()
-    stack = list(implicated)
-    while stack:
-        sid = stack.pop()
-        if sid in to_revert:
-            continue
-        to_revert.add(sid)
-        stack += [s.id for s in by_id.values() if sid in s.depends_on]  # they need the module we remove
-    for sid in sorted(to_revert):
-        await git.restore_paths(ctx.root, by_id[sid].target_files, ctx.base_sha)
-        ctx.flagged_steps.add(sid)
-        reason = "tests still failing after repairs; reverted" if sid in implicated else "reverted: depends on a reverted step"
-        ctx.bus.emit("step.flagged", step=sid, reason=[reason])
-    if to_revert:
+    # Removing one broken module can uncover errors rustc had not reached yet, so go again if needed.
+    # Only modules the output points at are removed: a red crate is better than discarding good work.
+    while failures:
+        blamed = {f for failure in failures for f in failure.files}
+        implicated = {sid for sid, step in by_id.items()
+                      if sid not in ctx.flagged_steps and blamed & set(step.target_files)}
+        if not implicated:
+            break
+        to_revert: set[str] = set()
+        stack = list(implicated)
+        while stack:
+            sid = stack.pop()
+            if sid in to_revert:
+                continue
+            to_revert.add(sid)
+            stack += [s.id for s in by_id.values() if sid in s.depends_on]  # they need the module we remove
+        for sid in sorted(to_revert - ctx.flagged_steps):
+            await git.restore_paths(ctx.root, by_id[sid].target_files, ctx.base_sha)
+            ctx.flagged_steps.add(sid)
+            reason = "tests still failing after repairs; reverted" if sid in implicated else "reverted: depends on a reverted step"
+            ctx.bus.emit("step.flagged", step=sid, reason=[reason])
         paths = [f for sid in to_revert for f in by_id[sid].target_files]
         left = {t for s in by_id.values() for t in s.target_files if (ctx.root / t).is_file()}
         paths += ensure_rust_crate(ctx.root, left)
@@ -121,6 +122,6 @@ async def verify_and_repair(ctx: RunContext) -> tuple[TestSummary, int]:
         summary, failures, _, _ = await run_tests(ctx, rust=True)
         ctx.bus.emit(
             "tests.run", iteration=iters, passed=summary.passed, failed=summary.failed,
-            errors=summary.errors, new_failures=[f.id for f in _new_failures(ctx, failures)], rust=True,
+            errors=summary.errors, new_failures=[f.id for f in failures], rust=True,
         )
     return summary, iters

@@ -8,12 +8,13 @@ from pydantic import BaseModel, Field
 
 class MigrationRequest(BaseModel):
     repo_url: str
-    ref: str = "main"
+    ref: str = ""  # branch or tag; empty means the default branch of the repo
     instruction: str = "Migrate this C/C++ codebase to safe idiomatic Rust"
     language: str | None = None  # force an adapter key; otherwise auto-detected
     target_language: str = "rust"
     max_repair_iters: int = 4
     open_pr: bool = False
+    include_tests: bool = False  # also translate the C test files
 
 
 class Symbol(BaseModel):

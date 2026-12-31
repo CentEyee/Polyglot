@@ -26,5 +26,10 @@ async def clone_repo(repo_url: str, ref: str, dest: Path) -> Path:
     args = ["clone", "--depth", "1"]
     if ref and "://" in repo_url:
         args += ["--branch", ref]
-    await git.git(dest.parent, *args, "--", repo_url, str(dest.resolve()))
+    try:
+        await git.git(dest.parent, *args, "--", repo_url, str(dest.resolve()))
+    except RuntimeError as e:
+        if "Remote branch" in str(e):
+            raise ValueError(f"branch {ref!r} does not exist in this repo; leave it empty to use the default") from e
+        raise
     return dest

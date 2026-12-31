@@ -30,6 +30,7 @@ export async function startRun(body: {
   ref: string;
   instruction: string;
   open_pr: boolean;
+  include_tests: boolean;
   target_language?: string;
 }) {
   const r = await request("/runs", {
