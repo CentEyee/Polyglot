@@ -192,7 +192,7 @@ Also:
 - Set `NEBIUS_API_KEY`, `API_TOKEN`, and `CORS_ORIGINS` to your frontend URL
 - `make`, `gcc` and `cargo` must be available; deploying the included `Dockerfile` takes care of that
 - Render web services cannot start Docker containers, so this runs with `SANDBOX=local`: **trusted repos only**
-- Add a persistent disk and point `WORKDIR` at it if run history should survive redeploys
+- Without a persistent disk, a redeploy clears the server's run history. The UI keeps its own copy of the last 50 finished runs in your browser. For history shared between browsers, add a disk and point `WORKDIR` at it
 
 **Frontend on Vercel:** set the root directory to `frontend` and `NEXT_PUBLIC_API_URL` to the backend URL, then redeploy.
 
@@ -237,7 +237,7 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/HACKATHON.md
 - C is parsed with patterns, not a compiler, so heavy macros and complex C++ templates may be misread.
 - The C baseline only understands `make test`. Other build systems still migrate, but without a baseline.
 - The Docker sandbox has no network, so a generated crate cannot download other crates.
-- Restarting the API drops runs in progress. Finished runs are kept in `WORKDIR/runs`.
+- Restarting the API drops runs in progress. Finished runs are kept in `WORKDIR/runs`, and copied to your browser when the UI next loads the history.
 
 ## Troubleshooting
 
