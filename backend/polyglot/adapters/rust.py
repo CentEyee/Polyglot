@@ -8,8 +8,12 @@ from polyglot.adapters.base import LanguageAdapter
 from polyglot.models import Failure, FileNode, Symbol, TestSummary
 from polyglot.paths import inside
 
-FN = re.compile(r"^\s*(?:pub(?:\([^)]+\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*(?:<[^>]*>)?\s*(\([^)]*\))", re.M)
-STRUCT = re.compile(r"^\s*(?:pub\s+)?(?:struct|enum)\s+(\w+)", re.M)
+FN = re.compile(
+    r"""^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:default|const|async|unsafe|extern(?:\s+"[^"]*")?)\s+)*"""
+    r"""fn\s+(\w+)\s*(?:<[^({]*>)?\s*(\([^)]*\))?""",
+    re.M,
+)
+STRUCT = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|union)\s+(\w+)", re.M)
 USE = re.compile(r"^\s*use\s+([^;]+);", re.M)
 UNSAFE = re.compile(r"\bunsafe\b")
 TEST_FAIL = re.compile(r"^test\s+(.+?)\s+\.\.\.\s+FAILED", re.M)
@@ -45,7 +49,7 @@ class RustAdapter(LanguageAdapter):
                                   signature=m.group(0).strip()))
         for m in FN.finditer(source):
             symbols.append(Symbol(name=m.group(1), kind="function", line=source[: m.start()].count("\n") + 1,
-                                  signature=f"fn {m.group(1)}{m.group(2)}"))
+                                  signature=f"fn {m.group(1)}{m.group(2) or ''}"))
         uses = [u.strip() for u in USE.findall(source)]
         used = sorted({s.name for s in symbols})
         return FileNode(path=rel, language="rust", imports=uses, symbols=symbols, used_names=used, target_path=rel)

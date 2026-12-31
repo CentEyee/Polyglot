@@ -2,6 +2,7 @@
 → parallel C→Rust translation → cargo test/repair → report → PR."""
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from pathlib import Path
@@ -29,6 +30,12 @@ from polyglot.vcs import repo as git
 from polyglot.verify.loop import run_tests, verify_and_repair
 
 
+def _record_usage(report: RunReport, llm: LLM) -> None:
+    u = llm.usage
+    report.prompt_tokens, report.completion_tokens, report.llm_calls = u.prompt_tokens, u.completion_tokens, u.calls
+    report.calls_by_tier = dict(u.by_tier)
+
+
 async def run_migration(
     request: MigrationRequest,
     settings: Settings,
@@ -54,9 +61,11 @@ async def run_migration(
         )
         ctx.base_sha = await git.head(root)
         base_branch = (await git.git(root, "rev-parse", "--abbrev-ref", "HEAD")).strip()
-        if base_branch == "HEAD":  # a tag was checked out
-            base_branch = request.ref
-        ctx.graph = build_graph(root, adapter, request.include_tests)
+        if base_branch == "HEAD":  # a tag was checked out; a pull request needs a branch, so use the default one
+            symref = await git.git(root, "ls-remote", "--symref", "origin", "HEAD")
+            base_branch = symref.partition("ref: refs/heads/")[2].split("\t")[0]
+        # In a thread, so a big repo does not make the API unresponsive.
+        ctx.graph = await asyncio.to_thread(build_graph, root, adapter, request.include_tests)
         for rel in ctx.graph.files:
             ctx.originals[rel] = read_inside(root, rel)
         bus.emit("ingest.done", language=adapter.key, target=target.key, sha=ctx.base_sha,
@@ -124,9 +133,7 @@ async def run_migration(
             # deliberate safety action; what remains builds and tests clean.
             report.status = "success"
 
-        u = llm.usage
-        report.prompt_tokens, report.completion_tokens, report.llm_calls = u.prompt_tokens, u.completion_tokens, u.calls
-        report.calls_by_tier = dict(u.by_tier)
+        _record_usage(report, llm)
         report.wall_seconds = time.time() - t0
 
         if request.open_pr:
@@ -146,6 +153,7 @@ async def run_migration(
         error = redact(str(e), settings)
         report.status, report.notes = "failed", [f"{type(e).__name__}: {error}"]
         report.wall_seconds = time.time() - t0
+        _record_usage(report, llm)  # a failed run has still used credit
         bus.emit("run.error", error=error)
     try:
         save_report(settings, run_id, report.model_dump())

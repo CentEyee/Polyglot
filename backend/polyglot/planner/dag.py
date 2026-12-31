@@ -31,6 +31,7 @@ def validate_and_repair(plan: Plan, existing_files: set[str], import_edges: list
     seen_ids: set[str] = set()
     owner: dict[str, str] = {}
     unit_owner: dict[str, PlanStep] = {}  # Rust module -> the one step that writes it
+    moved_to: dict[str, str] = {}  # step id -> the step that took over its files
     for s in plan.steps:
         if s.id in seen_ids:
             raise PlanError(f"duplicate step id {s.id}")
@@ -49,6 +50,7 @@ def validate_and_repair(plan: Plan, existing_files: set[str], import_edges: list
                     kept.append(f)
                 else:
                     home.files.append(f)
+                    moved_to[s.id] = home.id
                     home.depends_on += s.depends_on
                     home.allowed_symbol_changes += s.allowed_symbol_changes
                     notes.append(f"moved {f} from {s.id} to {home.id}; both write {unit}")
@@ -56,7 +58,8 @@ def validate_and_repair(plan: Plan, existing_files: set[str], import_edges: list
     plan.steps = [s for s in plan.steps if s.files]
     ids = {s.id for s in plan.steps}
     for s in plan.steps:
-        s.depends_on = [d for d in s.depends_on if d in ids and d != s.id]
+        deps = [d if d in ids else moved_to.get(d, d) for d in s.depends_on]
+        s.depends_on = [d for d in dict.fromkeys(deps) if d in ids and d != s.id]
 
     by_id = {s.id: s for s in plan.steps}
     for dependent, dependency in import_edges:

@@ -23,16 +23,6 @@ INCLUDE_QUOTE = re.compile(r'#\s*include\s+"([^"]+)"')
 INCLUDE_ANGLE = re.compile(r"#\s*include\s+<([^>]+)>")
 STRUCT = re.compile(r"\b(?:typedef\s+)?struct\s+(\w+)\s*\{")
 ENUM = re.compile(r"\benum\s+(?:class\s+)?(\w+)\s*\{")
-FUNC = re.compile(
-    r"^(?:static\s+|inline\s+|extern\s+|constexpr\s+)*"
-    r"[\w:\s\*&<>,]+?\s+(\w+)\s*\(([^;{]*)\)\s*(?:const\s*)?\{",
-    re.M,
-)
-FUNC_DECL = re.compile(
-    r"^(?:static\s+|inline\s+|extern\s+|constexpr\s+)*"
-    r"[\w:\s\*&<>,]+?\s+(\w+)\s*\(([^;{]*)\)\s*;",
-    re.M,
-)
 # One pass, so that quotes inside comments and // inside strings are not mistaken for each other.
 NOISE = re.compile(r"""/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+'""", re.S)
 
@@ -57,6 +47,83 @@ RESERVED_MODULES = {
     "use", "virtual", "where", "while", "yield",
     "lib", "main", "core", "std", "alloc", "_",
 }
+
+
+# Preprocessor lines (with continuations), identifiers and the punctuation that shapes a declaration.
+TOKEN = re.compile(r"^[ \t]*#(?:[^\n\\]|\\.|\\\n)*|[A-Za-z_]\w*|::?|[{}();]", re.M)
+SCOPE = re.compile(r"\s*(?:extern\b|(?:inline\s+)?namespace\b|(?:typedef\s+)?(?:class|struct|union)\b)")
+RETURN_TYPE = re.compile(r"[\w:\s*&<>,()~]*\w[\w:\s*&<>,()~]*")
+NOT_A_NAME = {"if", "for", "while", "switch", "catch", "return", "sizeof", "defined",
+              "__attribute__", "__declspec", "noexcept", "throw", "alignas", "_Alignas"}
+
+
+def find_functions(text: str) -> list[tuple[str, str, int]]:
+    """(name, arguments, position) of each function declared or defined in noise-free C/C++.
+
+    Reads the text once. Function bodies and initialisers are skipped, so calls are not mistaken for
+    declarations and a long data table costs no more than any other text of its length.
+    """
+    out: list[tuple[str, str, int]] = []
+    start = 0          # where the current declaration begins
+    parens = skip = 0  # open parentheses; open braces of a block being skipped
+    prev = None        # the token before this one, if it was an identifier
+    cand = None        # (name, name start, arguments start, arguments end) of the last "name(...)"
+    in_init_list = False  # after the colon in "Foo::Foo(int a) : x(a), y(0) {"
+
+    def function_ending_at(end: int) -> tuple[str, str, int] | None:
+        if not cand or cand[3] < 0:
+            return None
+        name, at, args, args_end = cand
+        before, after = text[start:at], "" if in_init_list else text[args_end + 1:end].lstrip()
+        # Leave out macros on lines of their own above the function, such as TEST_FILE("a.c").
+        macros = re.match(r"(?s).*\)[ \t]*\n", before)
+        begin = start + (macros.end() if macros and before[macros.end():].strip() else 0)
+        before = text[begin:at]
+        if not RETURN_TYPE.fullmatch(before) or before.split()[0] in ("return", "typedef", "else", "using"):
+            return None
+        if after[:1] in ("(", "[", ",") or "=" in after:
+            return None
+        return name, text[args:args_end], begin + len(before) - len(before.lstrip())
+
+    for m in TOKEN.finditer(text):
+        tok, at = m.group(0), m.start()
+        if tok.lstrip()[:1] == "#":
+            if not skip and not parens and not text[start:at].strip():
+                start = m.end()
+            continue
+        if skip:
+            if tok == "{":
+                skip += 1
+            elif tok == "}":
+                # A brace in the first column ends the block even if #if branches left the count uneven.
+                skip = 0 if at == 0 or text[at - 1] == "\n" else skip - 1
+                if not skip:
+                    start, cand, prev, parens = m.end(), None, None, 0
+            continue
+        if tok == "(":
+            if not parens and not in_init_list and prev and prev.group(0) not in NOT_A_NAME and not text[prev.end():at].strip():
+                cand = (prev.group(0), prev.start(), m.end(), -1)
+            parens += 1
+        elif tok == ")":
+            parens = max(0, parens - 1)
+            if not parens and cand and cand[3] < 0:
+                cand = (*cand[:3], at)
+        elif tok == ":":
+            if not parens and cand and cand[3] >= 0 and text[cand[3] + 1:at].strip() in ("", "noexcept"):
+                in_init_list = True
+        elif tok in "{};":
+            if tok == "{" or (tok == ";" and not parens):
+                found = function_ending_at(at)
+                if found:
+                    out.append(found)
+                in_init_list = False
+                if tok == "{" and (found or not SCOPE.match(text, start) or "=" in text[start:at]):
+                    skip = 1
+                    continue
+            if tok != ";" or not parens:
+                start, cand, parens = m.end(), None, 0
+        prev = m if tok[0].isalpha() or tok[0] == "_" else None
+    return out
 
 
 def module_name(raw: str) -> str:
@@ -119,14 +186,13 @@ class CppAdapter(LanguageAdapter):
             symbols.append(Symbol(name=m.group(1), kind="enum", line=text[: m.start()].count("\n") + 1,
                                   signature=f"enum {m.group(1)}"))
         seen_fn: set[str] = set()
-        for m in list(FUNC.finditer(text)) + list(FUNC_DECL.finditer(text)):
-            name, args = m.group(1), re.sub(r"\s+", " ", m.group(2)).strip()
-            if name in {"if", "for", "while", "switch", "catch"} or name in seen_fn:
+        for name, args, pos in find_functions(text):
+            if name in seen_fn:
                 continue
             seen_fn.add(name)
             symbols.append(Symbol(
-                name=name, kind="function", line=text[: m.start()].count("\n") + 1,
-                signature=f"{name}({args})",
+                name=name, kind="function", line=text[:pos].count("\n") + 1,
+                signature=f"{name}({' '.join(args.split())})",
             ))
         includes = INCLUDE_QUOTE.findall(source)
         used = sorted({t for t in IDENT.findall(text) if t not in C_KEYWORDS and len(t) > 1})

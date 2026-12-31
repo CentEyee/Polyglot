@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -287,3 +288,103 @@ def test_strings_comments_and_quotes_do_not_hide_functions():
 def test_model_thinking_is_ignored():
     assert extract_code("<think>\n```rust\nfn draft() {}\n```\n</think>\n```rust\nfn done() {}\n```") == "fn done() {}\n"
     assert extract_json('<think>use {"a"}</think>Sure {ok}: ```json\n{"steps": [{"id": 1}]}\n```') == {"steps": [{"id": 1}]}
+
+
+def test_functions_are_found_and_calls_are_not():
+    src = """
+#define MAX(a, b) \\
+    helper(a, b)
+API(char *) print(const char *s);
+typedef int (*callback)(int);
+extern "C" {
+static inline int one(int a, int (*cb)(int)) { if (a) { return cb(a); } return other(a); }
+}
+namespace n { class K { public: int method() const; }; }
+struct point *two(void) __attribute__((noreturn));
+int table[] = { call(1), call(2) };
+int x = call(3);
+#ifdef A
+int three(int a) {
+#else
+int three(long a) {
+#endif
+    return a;
+}
+int
+four(int a)
+{
+    return strlen(a);
+}
+"""
+    names = [s.name for s in CppAdapter().index_source(src, "x.cpp").symbols if s.kind == "function"]
+    assert names == ["print", "one", "method", "two", "three", "four"]
+
+
+def test_long_tables_are_indexed_quickly():
+    table = "static const int t[] = {\n" + "  1, 2, 3, 4,\n" * 50_000 + "};\nint after(void) { return 1; }\n"
+    began = time.perf_counter()
+    assert [s.name for s in CppAdapter().index_source(table, "t.c").symbols] == ["after"]
+    assert time.perf_counter() - began < 5  # used to take many minutes
+
+
+def test_cpp_constructors_with_initialiser_lists():
+    src = ("Foo::Foo(int a) : x(1), y{2}, z(3) {\n  call(a);\n}\nBar::Bar() noexcept : q(1) {}\n"
+           "int after(void) { return 1; }\nclass K { MACRO(x) public: int method(int a); };\n")
+    names = [s.name for s in CppAdapter().index_source(src, "x.cpp").symbols if s.kind == "function"]
+    assert names == ["Foo", "Bar", "after", "method"]
+
+
+def test_all_kinds_of_rust_functions_are_recognised():
+    src = """pub const fn a() -> u8 { 1 }
+pub unsafe extern "C" fn b(x: i32) {}
+pub(crate) async fn c<T: Into<u8>>(t: T) {}
+fn d<F: Fn(i32)>(f: F) {}
+extern "C" fn e() {}
+pub(crate) struct S;
+pub union U { x: u8 }
+"""
+    symbols = {s.name: s.signature for s in RustAdapter().index_source(src, "x.rs").symbols}
+    assert set(symbols) == {"a", "b", "c", "d", "e", "S", "U"} and symbols["b"] == "fn b(x: i32)"
+
+
+def test_dependencies_follow_a_step_that_was_merged():
+    step = lambda i, files, deps=(): PlanStep(id=i, title=i, files=files, depends_on=list(deps))
+    p = Plan(summary="", steps=[step("h", ["a.h"]), step("c", ["a.c"]), step("z", ["z.c"], ["c"])])
+    validate_and_repair(p, {"a.h", "a.c", "z.c"}, [], {"a.h": "a.rs", "a.c": "a.rs", "z.c": "z.rs"})
+    assert {s.id: s.depends_on for s in p.steps} == {"h": [], "z": ["h"]}
+
+
+async def test_failed_runs_report_what_they_used(tmp_path):
+    llm = ScriptedLLM(lambda *a: "not json")
+    report, _ = await orchestrator.run_migration(
+        MigrationRequest(repo_url=str(make_repo(tmp_path, {"a.c": "int a;\n"}))), settings(tmp_path), llm, EventBus(),
+        sandbox=OkSandbox())
+    assert report.status == "failed" and report.llm_calls == llm.usage.calls == 2 and report.prompt_tokens == 20
+
+
+async def test_branch_of_a_local_repo_and_base_of_a_tag(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, {"a.c": "int a(void) { return 1; }\n"})
+    for c in (["branch", "-M", "trunk"], ["tag", "v1"], ["checkout", "-qb", "feature"]):
+        subprocess.run(["git", *c], cwd=repo, check=True)
+    (repo / "b.c").write_text("int b;\n")
+    for c in (["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "b"], ["checkout", "-q", "trunk"]):
+        subprocess.run(["git", *c], cwd=repo, check=True)
+    assert (await clone_repo(str(repo), "feature", tmp_path / "f") / "b.c").exists()
+
+    bases = []
+
+    async def fake_pr(root, url, base, *args):
+        bases.append(base)
+        return "https://example.invalid/pr/1"
+
+    monkeypatch.setattr(orchestrator.pull_request, "open_pull_request", fake_pr)
+    await orchestrator.run_migration(
+        MigrationRequest(repo_url=f"file://{repo}", ref="v1", open_pr=True), settings(tmp_path, github_token="t"),
+        scripted([{"id": "A", "title": "A", "files": ["a.c"]}]), EventBus(), sandbox=OkSandbox())
+    assert bases == ["trunk"]
+
+
+def test_macros_on_their_own_line_do_not_hide_the_next_function():
+    src = 'TEST_FILE("a.c")\n\nvoid first(int c) { (void)c; }\nCASE((90)+9)\nint second(void)\n{\n}\nAPI(char *)\nthird(void);\n'
+    symbols = {s.name: s.line for s in CppAdapter().index_source(src, "x.c").symbols if s.kind == "function"}
+    assert symbols == {"first": 3, "second": 5, "third": 8}
