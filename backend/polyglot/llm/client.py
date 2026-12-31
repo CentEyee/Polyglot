@@ -1,6 +1,6 @@
 """Tiered LLM access over Nebius Token Factory (OpenAI-compatible API).
 
-Tiers map to Nemotron sizes: FAST=Nano, BALANCED=Super, DEEP=Ultra.
+FAST, BALANCED and DEEP are set by LLM_FAST, LLM_BALANCED and LLM_DEEP. Two tiers may share a model.
 """
 from __future__ import annotations
 
@@ -93,7 +93,13 @@ _OPEN = re.compile(r"^[ ]{0,3}```[\w+-]*[ \t]*\r?\n", re.M)
 _CLOSE = re.compile(r"^[ ]{0,3}```[ \t]*\r?$", re.M)
 
 
+def drop_thinking(text: str) -> str:
+    """Some models put their reasoning, drafts included, in front of the answer."""
+    return text.rpartition("</think>")[2]
+
+
 def extract_code(text: str) -> str:
+    text = drop_thinking(text)
     m = _OPEN.search(text)
     if m:
         text = text[m.end():]
@@ -103,8 +109,19 @@ def extract_code(text: str) -> str:
 
 
 def extract_json(text: str) -> dict:
-    t = extract_code(text.strip())
-    start, end = t.find("{"), t.rfind("}")
-    if start == -1 or end == -1:
-        raise ValueError("no JSON object found in model output")
-    return json.loads(t[start : end + 1])
+    """The largest JSON object in the reply; anything around it is ignored."""
+    t = drop_thinking(text)
+    best: tuple[int, dict] | None = None
+    pos = t.find("{")
+    while pos != -1:
+        try:
+            obj, end = json.JSONDecoder().raw_decode(t, pos)
+        except ValueError:
+            end = pos + 1
+        else:
+            if best is None or end - pos > best[0]:
+                best = (end - pos, obj)
+        pos = t.find("{", end)
+    if best is None:
+        raise ValueError("no valid JSON object found in model output")
+    return best[1]

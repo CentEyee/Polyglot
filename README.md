@@ -29,7 +29,7 @@ repo ─► ingest ─► analyze ─► research ─► plan ─► translate �
 | 1. Ingest | Clone the repo and run `make test` to record how the C behaves today | `ingest/`, `adapters/cpp.py` |
 | 2. Analyze | Build the include graph and list functions, structs and enums | `analysis/` |
 | 3. Research | Search Rust migration docs with Tavily and extract C → Rust mappings (skipped without a key) | `research/tavily.py` |
-| 4. Plan | Nemotron Ultra proposes steps; the plan is checked against the real graph | `planner/` |
+| 4. Plan | The deep model proposes steps; the plan is checked against the real graph | `planner/` |
 | 5. Translate | Independent steps run in parallel "waves"; each step is its own git commit | `executor/` |
 | 6. Verify | Run `cargo test`, repair (4 rounds by default), then revert what still fails | `verify/loop.py` |
 | 7. Deliver | Save the report, diff and side-by-side code; open a PR if asked | `orchestrator.py`, `vcs/pr.py` |
@@ -42,9 +42,13 @@ All model calls go through [Nebius Token Factory](https://api.tokenfactory.nebiu
 
 | Tier | Model | Used for |
 |---|---|---|
-| Deep | Nemotron 3 Ultra | Planning, high-risk steps, repairs after the first round |
-| Balanced | Nemotron 3 Super | Most translation, extracting mappings, the first repair |
-| Fast | Nemotron 3 Nano | Low-risk steps |
+| Deep | Nemotron 3.5 Super VL | Planning, high-risk steps, repairs after the first round |
+| Balanced | Nemotron 3.5 Super VL | Most translation, extracting mappings, the first repair |
+| Fast | Nemotron 3.5 Lightning | Low-risk steps |
+
+The Nemotron 3 models (Ultra, Super and Nano) used at first were [retired by Nebius](https://docs.tokenfactory.nebius.com/model-deprecations-december-2026) in December 2026, and its recommended replacement for both Ultra and Super is the same model. Any other Token Factory model can be set for each tier, see [Configuration](#configuration).
+
+Test files in the C repo are run for the baseline but not translated, unless you ask for it. The model writes new Rust tests instead.
 
 ### Run results
 
@@ -90,9 +94,9 @@ It should show `"token_factory": true`, meaning a Nebius key is loaded (the key 
 ## Using the UI
 
 1. Paste your `API_TOKEN` into the **API token** field. It is stored only in your browser.
-2. Click **Load bundled satadd example**, or enter an `https://` repo URL and its branch.
+2. Click **Load bundled satadd example**, or enter an `https://` repo URL. Leave the branch empty to use the repo's default.
 3. Adjust the instruction if you want, for example "keep the public function names".
-4. Tick the pull request box if you want one. This needs `GITHUB_TOKEN` on the server.
+4. Tick the pull request box if you want one. This needs `GITHUB_TOKEN` on the server. A second box also translates the C test files, which uses more credit.
 5. Click **Start C → Rust** and follow the live log.
 
 When the run finishes you get three views: **C vs Rust** side by side, the **Git diff**, and a **Signatures** table matching C functions to Rust ones. Past runs stay in the sidebar, and **projects** save a repo and its settings in your browser.
@@ -112,9 +116,9 @@ Settings come from environment variables or `.env` in the repository root.
 | `TAVILY_API_KEY` | none | Turns on documentation search |
 | `GITHUB_TOKEN` | none | Opens pull requests; needs contents and pull requests write access |
 | `NEBIUS_BASE_URL` | `https://api.tokenfactory.nebius.com/v1` | Token Factory endpoint |
-| `LLM_DEEP` | `nvidia/Nemotron-3-Ultra-550b-a55b` | Deep model |
-| `LLM_BALANCED` | `nvidia/Nemotron-3-Super-120b-a12b` | Balanced model |
-| `LLM_FAST` | `nvidia/Nemotron-3-Nano-30B-A3B` | Fast model |
+| `LLM_DEEP` | `nvidia/Nemotron-3.5-Super-VL` | Deep model |
+| `LLM_BALANCED` | `nvidia/Nemotron-3.5-Super-VL` | Balanced model |
+| `LLM_FAST` | `nvidia/Nemotron-3_5-Lightning` | Fast model |
 | `WORKDIR` | `/tmp/polyglot` | Temporary clones and saved runs |
 | `MAX_PARALLEL_WORKERS` | `6` | Files translated at the same time |
 | `ALLOW_LOCAL_REPOS` | `false` | Accept any local folder as a repo |
@@ -142,10 +146,10 @@ Every route except `/health` needs the header `Authorization: Bearer <API_TOKEN>
 curl -X POST http://localhost:8000/runs \
   -H "Authorization: Bearer $API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"repo_url": "https://github.com/owner/repo", "ref": "main", "open_pr": false}'
+  -d '{"repo_url": "https://github.com/owner/repo", "open_pr": false}'
 ```
 
-Optional fields: `instruction`, `max_repair_iters` (default 4) and `open_pr` (default false). `ref` defaults to `main`, so set it for repos that use another branch.
+Optional fields: `ref` (branch or tag, default: the repo's default branch), `instruction`, `max_repair_iters` (default 4), `open_pr` and `include_tests` (both default false).
 
 ## Headless runs
 
@@ -229,6 +233,7 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/HACKATHON.md
 ## Limitations
 
 - **Passing tests are not proof of equal behavior.** The Rust tests are written by the model. Review the result before relying on it.
+- Each module is translated in one request, so very large source files may not come out well.
 - C is parsed with patterns, not a compiler, so heavy macros and complex C++ templates may be misread.
 - The C baseline only understands `make test`. Other build systems still migrate, but without a baseline.
 - The Docker sandbox has no network, so a generated crate cannot download other crates.
@@ -244,7 +249,8 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/HACKATHON.md
 | `cargo is not available in the docker sandbox` | Run `make sandbox`, and check that Docker is running |
 | `cargo is not available in the local sandbox` | Install Rust, or use `SANDBOX=docker` |
 | `repo_url must be an https:// URL…` | Use an `https://` URL, or set `ALLOW_LOCAL_REPOS=true` on your own machine |
-| `Remote branch main not found` | Set the branch to the repo's default, such as `master` |
+| `branch '…' does not exist in this repo` | Leave the branch empty to use the default |
+| ``The model `…` does not exist`` | Nebius retired it. Set `LLM_DEEP`, `LLM_BALANCED` and `LLM_FAST` to current Token Factory models |
 | UI shows **API offline** | Check `NEXT_PUBLIC_API_URL`, and that `CORS_ORIGINS` contains the UI's exact address |
 | `no pull request opened: …` | Tests were not clean, or `GITHUB_TOKEN` is not set |
 

@@ -83,7 +83,7 @@ class RustAdapter(LanguageAdapter):
         ok_names = TEST_OK.findall(output)
         fail_names = TEST_FAIL.findall(output)
         failures = [
-            Failure(id=n, message=f"test {n} FAILED", files=_files_from_trace(output, root), trace=output[-4000:])
+            Failure(id=n, message=f"test {n} FAILED", files=_files_for_test(n, output, root), trace=output[-4000:])
             for n in fail_names
         ]
         compile_errors = [ln for ln in output.splitlines() if "error[" in ln or ln.strip().startswith("error:")]
@@ -91,7 +91,7 @@ class RustAdapter(LanguageAdapter):
             failures.append(Failure(
                 id="cargo-build",
                 message=compile_errors[0],
-                files=_files_from_trace(output, root),
+                files=_files_with_errors(output, root),
                 trace=output[-4000:],
             ))
         # cargo prints one summary per target: unit tests, integration tests, doc tests.
@@ -117,10 +117,29 @@ def count_unsafe(root: Path) -> int:
     return n
 
 
-def _files_from_trace(output: str, root: Path) -> list[str]:
-    found = []
-    for m in re.finditer(r"(rust-port/src/\S+\.rs|\S+\.rs):(\d+)", output):
-        rel = m.group(1)
-        if (root / rel).exists() or rel.startswith("src/") or rel.startswith("rust-port/"):
-            found.append(rel if rel.startswith("rust-port/") else f"rust-port/{rel}" if (root / "rust-port" / rel).exists() else rel)
-    return list(dict.fromkeys(found))
+def _existing(paths: list[str], root: Path) -> list[str]:
+    """cargo prints paths relative to the crate; return the ones that exist, relative to the repo."""
+    rels = [p if p.startswith("rust-port/") else f"rust-port/{p}" for p in paths]
+    return [r for r in dict.fromkeys(rels) if (root / r).is_file()]
+
+
+def _files_with_errors(output: str, root: Path) -> list[str]:
+    """Files rustc reports an error in. Warnings, and the notes under an error, name innocent files."""
+    paths = []
+    in_error = False
+    for line in output.splitlines():
+        if re.match(r"(error|warning)\b", line):
+            in_error = line.startswith("error")
+        elif in_error and (m := re.match(r"\s*--> (\S+\.rs):\d+", line)):
+            paths.append(m.group(1))
+            in_error = False
+    return _existing(paths, root)
+
+
+def _files_for_test(name: str, output: str, root: Path) -> list[str]:
+    """The module a failing test belongs to, plus wherever it panicked."""
+    doc = re.match(r"(\S+\.rs) - ", name)
+    paths = [doc.group(1) if doc else f"src/{name.split('::')[0]}.rs"]
+    section = output.partition(f"---- {name} stdout ----")[2].split("\n---- ")[0]
+    paths += re.findall(r"panicked at (\S+\.rs):\d+", section)
+    return _existing(paths, root)

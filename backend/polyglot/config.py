@@ -14,9 +14,9 @@ class Settings(BaseSettings):
 
     nebius_api_key: str = ""
     nebius_base_url: str = "https://api.tokenfactory.nebius.com/v1"
-    llm_fast: str = "nvidia/Nemotron-3-Nano-30B-A3B"
-    llm_balanced: str = "nvidia/Nemotron-3-Super-120b-a12b"
-    llm_deep: str = "nvidia/Nemotron-3-Ultra-550b-a55b"
+    llm_fast: str = "nvidia/Nemotron-3_5-Lightning"
+    llm_balanced: str = "nvidia/Nemotron-3.5-Super-VL"
+    llm_deep: str = "nvidia/Nemotron-3.5-Super-VL"
 
     tavily_api_key: str = ""
     github_token: str = ""

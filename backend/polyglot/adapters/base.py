@@ -1,6 +1,7 @@
 """A LanguageAdapter is the only place language-specific knowledge lives."""
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -19,6 +20,11 @@ IGNORE_DIRS = {
     ".tox",
     "rust-port",
 }
+
+
+TEST_DIRS = {"test", "tests", "testing", "unittest", "unittests"}
+# test_x, x_test, testhelp, unittest, FooTest; but not latest or contest.
+TEST_NAME = re.compile(r"^(?i:unit)?(?i:test)|[_.-](?i:(?:unit)?tests?)(?:[_.\d-]|$)|[a-z0-9]Tests?$")
 
 
 class LanguageAdapter(ABC):
@@ -53,8 +59,8 @@ class LanguageAdapter(ABC):
         """Return a list of syntax errors ([] if the file parses)."""
 
     def is_test_file(self, rel: str) -> bool:
-        low = rel.lower()
-        return "test" in Path(low).name or "/tests/" in f"/{low}" or "/test/" in f"/{low}"
+        p = Path(rel)
+        return bool(TEST_NAME.search(p.stem)) or any(d.lower() in TEST_DIRS for d in p.parent.parts)
 
     def setup_commands(self, root: Path) -> list[list[str]]:
         return []

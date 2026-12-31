@@ -11,9 +11,9 @@
         │ 1 ingest     clone → C/C++ adapter → optional `make test` BASELINE                   │
         │ 2 analyze    include graph + function/struct signatures                              │
         │ 3 research   Tavily (cxx, bindgen, Rustonomicon) → structured C→Rust mappings        │
-        │ 4 plan       Nemotron 3 Ultra → step DAG; validate_and_repair() against real graph   │
-        │ 5 execute    waves in include order; Super/Nano translate units into rust-port/      │
-        │ 6 verify     cargo test; Super → Ultra repairs; revert unverified steps              │
+        │ 4 plan       Nemotron (deep) → step DAG;  validate_and_repair() against real graph   │
+        │ 5 execute    waves in include order; translate units in parallel into rust-port/     │
+        │ 6 verify     cargo test; model repairs; revert unverified steps                      │
         │ 7 deliver    signature map + telemetry → PR body → GitHub PR (token never in sandbox)│
         └──────────────────────────────────────────────────────────────────────────────────────┘
         Long runs: python -m polyglot.jobs.entrypoint req.json out/   (Nebius Serverless Job)
@@ -32,9 +32,9 @@
 
 | Tier | Default catalog id | Used for |
 |---|---|---|
-| DEEP | `nvidia/Nemotron-3-Ultra-550b-a55b` | Migration DAG, hard `cargo` repairs |
-| BALANCED | `nvidia/Nemotron-3-Super-120b-a12b` | File translation, Tavily extraction, first repair |
-| FAST | `nvidia/Nemotron-3-Nano-30B-A3B` | Low-risk mechanical steps |
+| DEEP | `nvidia/Nemotron-3.5-Super-VL` | Migration DAG, hard `cargo` repairs |
+| BALANCED | `nvidia/Nemotron-3.5-Super-VL` | File translation, Tavily extraction, first repair |
+| FAST | `nvidia/Nemotron-3_5-Lightning` | Low-risk mechanical steps |
 
 ## Design decisions
 
