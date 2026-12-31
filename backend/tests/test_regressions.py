@@ -11,13 +11,16 @@ import pytest
 import polyglot.orchestrator as orchestrator
 from polyglot.adapters.cpp import CppAdapter
 from polyglot.adapters.rust import RustAdapter
+from polyglot.analysis.graph import build_graph
 from polyglot.config import Settings
+from polyglot.context import RunContext
 from polyglot.events import EventBus
 from polyglot.ingest.clone import clone_repo
-from polyglot.llm.client import extract_code, extract_json
-from polyglot.models import MigrationRequest, Plan, PlanStep
+from polyglot.llm.client import Tier, extract_code, extract_json
+from polyglot.models import Failure, MigrationRequest, Plan, PlanStep
 from polyglot.planner.dag import validate_and_repair
 from polyglot.sandbox.base import ExecResult, LocalSandbox
+from polyglot.verify.loop import _repair_file, original_sources
 from polyglot.store import load_events, load_report
 from polyglot.vcs import pr
 from tests.fakes import OkSandbox, ScriptedLLM
@@ -388,3 +391,50 @@ def test_macros_on_their_own_line_do_not_hide_the_next_function():
     src = 'TEST_FILE("a.c")\n\nvoid first(int c) { (void)c; }\nCASE((90)+9)\nint second(void)\n{\n}\nAPI(char *)\nthird(void);\n'
     symbols = {s.name: s.line for s in CppAdapter().index_source(src, "x.c").symbols if s.kind == "function"}
     assert symbols == {"first": 3, "second": 5, "third": 8}
+
+
+def test_c_test_totals_are_counted():
+    parse = lambda out: CppAdapter().parse_test_output(out, Path("."))
+    jsmn = "./test/test_default\n\nPASSED: 16\nFAILED: 0\n./test/test_strict\n\nPASSED: 16\nFAILED: 0\n"
+    summary, failures = parse(jsmn)
+    assert (summary.passed, summary.failed, summary.ok, failures) == (32, 0, True, [])
+
+    summary, _ = parse("PASS a\nPASS b\n2 passed, 0 failed\n")  # not counted twice
+    assert (summary.passed, summary.failed, summary.ok) == (2, 0, True)
+
+    summary, failures = parse("FAILED: nested arrays (at line 12)\nPASSED: 3\nFAILED: 1\n")
+    assert (summary.passed, summary.failed, summary.ok) == (3, 1, False) and len(failures) == 1
+
+    summary, failures = parse("PASSED: 3\nFAILED: 2\n")
+    assert (summary.passed, summary.failed, summary.ok) == (3, 2, False) and failures
+
+
+def test_repairs_see_the_c_code_of_that_module_only(tmp_path):
+    files = {"a.c": "int a(void) { return 41; }\n", "a.h": "int a(void);\n", "b.c": "int b(void) { return 7; }\n"}
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+    graph = build_graph(tmp_path, CppAdapter())
+    ctx = RunContext(request=None, root=tmp_path, adapter=CppAdapter(), target_adapter=RustAdapter(), sandbox=None,
+                     llm=None, bus=EventBus(), settings=None, graph=graph)
+    shown = original_sources(ctx, graph.files["a.c"].target_path)
+    assert files["a.c"] in shown and files["a.h"] in shown and "int b" not in shown
+    assert original_sources(ctx, "rust-port/src/lib.rs") == ""
+
+
+async def test_repair_prompt_contains_the_original(tmp_path):
+    prompts = []
+
+    class Llm:
+        async def complete(self, tier, system, user):
+            prompts.append(system + user)
+            return "```rust\npub fn a() -> i32 { 41 }\n```"
+
+    (tmp_path / "a.c").write_text("int a(void) { return 41; }\n")
+    graph = build_graph(tmp_path, CppAdapter())
+    rel = graph.files["a.c"].target_path
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_text("pub fn a() -> i32 { 0 }\n")
+    ctx = RunContext(request=MigrationRequest(repo_url="x"), root=tmp_path, adapter=CppAdapter(),
+                     target_adapter=RustAdapter(), sandbox=None, llm=Llm(), bus=EventBus(), settings=None, graph=graph)
+    assert await _repair_file(ctx, rel, Failure(id="t"), Tier.BALANCED)
+    assert "return 41" in prompts[0] and "only authority" in prompts[0]

@@ -395,6 +395,8 @@ export default function Home() {
   }
 
   /* derived */
+  const steps: { title: string; status: string }[] = report?.steps ?? [];
+  const needsReview = steps.filter((s) => s.status !== "done");
   const active = projects.find((p) => p.id === activeProject) || null;
   const visibleHistory =
     scope === "project" && activeProject ? history.filter((h) => runProject[h.run_id] === activeProject) : history;
@@ -573,7 +575,9 @@ export default function Home() {
             <div className={`banner ${report.status}`} role="status">
               <span className={`badge ${report.status}`}>{report.status}</span>
               <span>
-                {report.status === "success" && "Migration complete. The Rust crate builds and its tests are green."}
+                {report.status === "success" && (needsReview.length === 0
+                  ? "Migration complete. The Rust crate builds and its tests are green."
+                  : `${steps.length - needsReview.length} of ${steps.length} steps migrated, and their tests are green. Still needs a human: ${needsReview.map((s) => s.title).join("; ")}.`)}
                 {report.status === "partial" && "Partly migrated. Some steps were flagged for a human to review."}
                 {report.status === "failed" && "Migration did not finish cleanly. See the details below."}
               </span>

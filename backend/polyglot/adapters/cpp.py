@@ -56,6 +56,8 @@ RETURN_TYPE = re.compile(r"[\w:\s*&<>,()~]*\w[\w:\s*&<>,()~]*")
 NOT_A_NAME = {"if", "for", "while", "switch", "catch", "return", "sizeof", "defined",
               "__attribute__", "__declspec", "noexcept", "throw", "alignas", "_Alignas"}
 
+TOTAL = re.compile(r"\b(passed|failed)\s*[:=]\s*(\d+)\b|\b(\d+)\s+(?:tests?\s+)?(passed|failed)\b", re.I)
+
 
 def find_functions(text: str) -> list[tuple[str, str, int]]:
     """(name, arguments, position) of each function declared or defined in noise-free C/C++.
@@ -249,16 +251,26 @@ class CppAdapter(LanguageAdapter):
     def parse_test_output(self, output: str, root: Path) -> tuple[TestSummary, list[Failure]]:
         failures: list[Failure] = []
         passed = failed = errors = 0
+        totals = {"passed": 0, "failed": 0}  # from summary lines such as "PASSED: 16" or "3 passed, 1 failed"
         for line in output.splitlines():
+            counts = TOTAL.findall(line)
+            if counts:
+                for word, n, n_before, word_after in counts:
+                    totals[(word or word_after).lower()] += int(n or n_before)
+                continue
             if re.search(r"\bPASS\b|\bok\b", line) and "FAIL" not in line.upper():
                 passed += 1
-            m = re.search(r"FAIL[:\s]+(.+)", line)
+            m = re.search(r"\bFAIL(?:ED)?[:\s]+(.+)", line)
             if m:
                 failed += 1
                 failures.append(Failure(id=m.group(1)[:80], message=line, trace=output[-3000:]))
             if "error:" in line.lower() or "undefined reference" in line:
                 errors += 1
                 failures.append(Failure(id=line[:80], message=line, files=[], trace=output[-3000:]))
+        # Many suites print each result and then a total, so take the larger instead of adding them up.
+        passed, failed = max(passed, totals["passed"]), max(failed, totals["failed"])
+        if failed and not failures:
+            failures.append(Failure(id="<total>", message=f"{failed} C tests failed", trace=output[-3000:]))
         if "Error" in output and not failures:
             errors += 1
             failures.append(Failure(id="<make>", message="make test failed", trace=output[-4000:]))

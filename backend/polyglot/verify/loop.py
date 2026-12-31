@@ -15,7 +15,10 @@ from polyglot.vcs import repo as git
 
 REPAIR_SYSTEM = """You repair a Rust file after a C/C++ → Rust migration broke `cargo test` or the build.
 Fix the root cause in the file shown. Keep the migration intent (do not revert to C).
-Do not weaken or delete tests. Prefer safe Rust. Return the COMPLETE updated file in one fenced rust block.
+The original C/C++ is the only authority on behavior: the Rust must do what the C does, including its edge cases.
+Tests were written by a model and can be wrong. If a test expects something the C does not do, correct that
+expectation and leave the code faithful to the C. Never delete a test or loosen it just to make it pass.
+Prefer safe Rust. Return the COMPLETE updated file in one fenced rust block.
 """
 
 MAX_FILES_PER_ITER = 3
@@ -48,6 +51,13 @@ def _new_failures(ctx: RunContext, failures: list[Failure]) -> list[Failure]:
     return failures
 
 
+def original_sources(ctx: RunContext, rel: str) -> str:
+    """The C/C++ a Rust module was translated from, so a repair cannot drift away from it."""
+    files = [f for f in (ctx.graph.files if ctx.graph else {}) if ctx.target_path(f) == rel]
+    blobs = [f"--- {f} ---\n```c\n{read_inside(ctx.root, f)}```" for f in files]
+    return "Original C/C++ it was translated from:\n" + "\n\n".join(blobs) + "\n\n" if blobs else ""
+
+
 async def _repair_file(ctx: RunContext, rel: str, failure: Failure, tier: Tier) -> bool:
     source = read_inside(ctx.root, rel)
     if not source:
@@ -55,7 +65,7 @@ async def _repair_file(ctx: RunContext, rel: str, failure: Failure, tier: Tier) 
     prompt = (
         f"Migration: {ctx.request.instruction}\n"
         f"Failing: {failure.id}\n{failure.message}\n\nTrace:\n{failure.trace}\n\n"
-        f"File: {rel}\n```rust\n{source}```"
+        f"{original_sources(ctx, rel)}File to repair: {rel}\n```rust\n{source}```"
     )
     new = extract_code(await ctx.llm.complete(tier, REPAIR_SYSTEM, prompt))
     if ctx.target_adapter.check_syntax(new, rel) or new == source:
