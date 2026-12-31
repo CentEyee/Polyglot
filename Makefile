@@ -1,10 +1,13 @@
-.PHONY: dev test api web example
+.PHONY: dev test sandbox api web example
 
 dev:
 	pip install -e ".[dev]"
 
 test:
 	pytest -q
+
+sandbox:
+	docker build --target sandbox -t polyglot-sandbox:latest .
 
 api:
 	uvicorn polyglot.api.main:app --reload --port 8000
