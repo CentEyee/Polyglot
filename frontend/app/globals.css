@@ -91,8 +91,11 @@ button { cursor: pointer; }
   color: var(--muted); font: 500 10px var(--mono); letter-spacing: 0.12em; text-transform: uppercase; padding: 0 4px;
 }
 .sb-label button { background: none; border: 0; color: var(--muted); font: inherit; letter-spacing: inherit; text-transform: inherit; }
+.sb-label button:disabled { opacity: 0.6; cursor: default; }
 .sb-label button:hover { color: var(--green); }
-.sb-empty { color: var(--muted); font-size: 12px; padding: 4px; margin: 0; }
+.sb-empty { color: var(--muted); font-size: 12px; padding: 4px; margin: 0; overflow-wrap: anywhere; }
+.sb-empty:empty { display: none; }
+.sb-empty.alert { color: var(--del); }
 
 .scope { display: flex; gap: 6px; padding: 0 2px 4px; }
 .scope button {
