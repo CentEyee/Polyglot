@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 
 from polyglot.models import FileNode, Failure, TestSummary
+from polyglot.paths import inside, read_inside
 
 IGNORE_DIRS = {
     ".git",
@@ -28,7 +29,9 @@ class LanguageAdapter(ABC):
     def source_files(self, root: Path) -> list[str]:
         out = []
         for p in root.rglob("*"):
-            if p.is_file() and p.suffix in self.extensions and not (set(p.relative_to(root).parts) & IGNORE_DIRS):
+            if p.suffix not in self.extensions or set(p.relative_to(root).parts) & IGNORE_DIRS:
+                continue
+            if p.is_file() and inside(root, p):
                 out.append(p.relative_to(root).as_posix())
         return sorted(out)
 
@@ -39,7 +42,7 @@ class LanguageAdapter(ABC):
     def index_source(self, source: str, rel: str) -> FileNode: ...
 
     def index_file(self, root: Path, rel: str) -> FileNode:
-        return self.index_source((root / rel).read_text(errors="replace"), rel)
+        return self.index_source(read_inside(root, rel), rel)
 
     @abstractmethod
     def resolve_imports(self, files: dict[str, FileNode]) -> list[tuple[str, str]]:
@@ -65,3 +68,7 @@ class LanguageAdapter(ABC):
     def target_path(self, rel: str) -> str:
         """Where a migrated file should land. Default: same path."""
         return rel
+
+    def assign_targets(self, rels: list[str]) -> dict[str, str]:
+        """target_path for a whole repo, where files may need to be told apart."""
+        return {rel: self.target_path(rel) for rel in rels}

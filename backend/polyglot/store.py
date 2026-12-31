@@ -3,6 +3,7 @@
 Each run gets a directory under WORKDIR/runs/<run_id>/ containing:
   report.json   final RunReport (dict)
   events.jsonl  append-only event stream (best-effort; live stream stays in-memory)
+  code.json     git diff and C/Rust pairs, kept after the checkout is deleted
 """
 from __future__ import annotations
 
@@ -27,6 +28,17 @@ def save_report(settings, run_id: str, report: dict[str, Any]) -> None:
     (d / "report.json").write_text(
         json.dumps(report, default=str, indent=2), encoding="utf-8"
     )
+
+
+def save_code(settings, run_id: str, code: dict[str, Any]) -> None:
+    (run_dir(settings, run_id) / "code.json").write_text(json.dumps(code), encoding="utf-8")
+
+
+def load_code(settings, run_id: str) -> dict[str, Any] | None:
+    try:
+        return json.loads((_runs_dir(settings) / run_id / "code.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def save_event(settings, run_id: str, event: dict[str, Any]) -> None:

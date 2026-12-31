@@ -10,19 +10,20 @@ from polyglot.adapters.registry import detect_adapter, get_adapter
 from polyglot.adapters.rust import count_unsafe
 from polyglot.analysis.graph import build_graph, mark_deprecated
 from polyglot.analysis.signatures import collect_signatures
-from polyglot.config import Settings
+from polyglot.config import Settings, redact
 from polyglot.context import RunContext
 from polyglot.events import EventBus
 from polyglot.executor.worker import execute_plan
 from polyglot.ingest.clone import clone_repo
 from polyglot.llm.client import LLM
 from polyglot.models import MigrationRequest, RunReport
+from polyglot.paths import read_inside
 from polyglot.planner.dag import waves
 from polyglot.planner.planner import build_plan
 from polyglot.report import pr_body
 from polyglot.research.tavily import gather_knowledge
-from polyglot.sandbox.base import Sandbox, make_sandbox
-from polyglot.store import save_report
+from polyglot.sandbox.base import NOT_FOUND, Sandbox, make_sandbox
+from polyglot.store import save_event, save_report
 from polyglot.vcs import pr as pull_request
 from polyglot.vcs import repo as git
 from polyglot.verify.loop import run_tests, verify_and_repair
@@ -40,6 +41,7 @@ async def run_migration(
     run_id = run_id or uuid.uuid4().hex[:8]
     report = RunReport()
     ctx: RunContext | None = None
+    bus.sink = lambda ev: save_event(settings, run_id, ev.model_dump())
     try:
         bus.emit("run.started", run_id=run_id, instruction=request.instruction, repo=request.repo_url)
 
@@ -52,9 +54,14 @@ async def run_migration(
         )
         ctx.base_sha = await git.head(root)
         for rel in adapter.source_files(root):
-            ctx.originals[rel] = (root / rel).read_text(errors="replace")
+            ctx.originals[rel] = read_inside(root, rel)
         bus.emit("ingest.done", language=adapter.key, target=target.key, sha=ctx.base_sha,
                  files=len(ctx.originals))
+
+        # Without cargo nothing can be verified, so stop before spending any tokens.
+        probe = await ctx.sandbox.run(["cargo", "--version"], root, timeout=120)
+        if probe.code in (125, NOT_FOUND):  # 125: docker itself failed, e.g. the image is not built
+            raise RuntimeError(f"cargo is not available in the {settings.sandbox} sandbox: {probe.output.strip()}")
 
         for cmd in adapter.setup_commands(root):
             bus.emit("setup.run", cmd=" ".join(cmd))
@@ -101,13 +108,14 @@ async def run_migration(
         report.signatures = collect_signatures(root, ctx.graph)
         ctx.signatures = report.signatures
         report.unsafe_blocks = count_unsafe(root)
-        flagged = bool(ctx.flagged_steps)
-        rust_ok = summary.ok
-        if not rust_ok and report.files_changed == 0:
+        if not any(so.status == "done" for so in report.steps):
             report.status = "failed"
-        elif not rust_ok:
+            report.notes.append("no step could be migrated and verified")
+        elif not summary.ok:
             # Shipped something, but the Rust suite is not clean yet.
             report.status = "partial"
+            if summary.passed == 0 and summary.failed == 0 and summary.errors == 0:
+                report.notes.append("the generated crate has no tests, so its behavior is unverified")
         else:
             # Final Rust suite is green. Reverting an unverified step is a
             # deliberate safety action; what remains builds and tests clean.
@@ -118,18 +126,24 @@ async def run_migration(
         report.calls_by_tier = dict(u.by_tier)
         report.wall_seconds = time.time() - t0
 
-        if request.open_pr and report.status in ("success", "partial") and settings.github_token:
-            body = pr_body(request, ctx.plan, report)
-            report.pr_url = await pull_request.open_pull_request(
-                root, request.repo_url, request.ref or "main", f"polyglot/{run_id}",
-                f"C→Rust: {request.instruction}", body, settings.github_token,
-            )
-        bus.emit("run.finished", status=report.status, report=report.model_dump())
-        save_report(settings, run_id, report.model_dump())
+        if request.open_pr:
+            if report.status != "success":
+                report.notes.append("no pull request opened: cargo test is not clean")
+            elif not settings.github_token:
+                report.notes.append("no pull request opened: GITHUB_TOKEN is not set")
+            else:
+                try:
+                    report.pr_url = await pull_request.open_pull_request(
+                        root, request.repo_url, request.ref or "main", f"polyglot/{run_id}",
+                        f"C→Rust: {request.instruction}", pr_body(request, ctx.plan, report), settings.github_token,
+                    )
+                except Exception as e:  # the migration itself is still good
+                    report.notes.append(redact(f"could not open the pull request: {e}", settings))
     except Exception as e:
-        report.status, report.notes = "failed", [f"{type(e).__name__}: {e}"]
+        error = redact(str(e), settings)
+        report.status, report.notes = "failed", [f"{type(e).__name__}: {error}"]
         report.wall_seconds = time.time() - t0
-        bus.emit("run.error", error=str(e))
-        bus.emit("run.finished", status="failed", report=report.model_dump())
-        save_report(settings, run_id, report.model_dump())
+        bus.emit("run.error", error=error)
+    save_report(settings, run_id, report.model_dump())
+    bus.emit("run.finished", status=report.status, report=report.model_dump())
     return report, ctx

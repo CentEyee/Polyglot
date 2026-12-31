@@ -8,6 +8,8 @@ from polyglot.models import CodeGraph, Knowledge
 
 def build_graph(root: Path, adapter: LanguageAdapter) -> CodeGraph:
     files = {rel: adapter.index_file(root, rel) for rel in adapter.source_files(root)}
+    for rel, target in adapter.assign_targets(list(files)).items():
+        files[rel].target_path = target
     return CodeGraph(files=files, edges=adapter.resolve_imports(files))
 
 

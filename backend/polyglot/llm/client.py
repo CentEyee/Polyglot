@@ -88,19 +88,22 @@ class TokenFactoryLLM:
         raise RuntimeError(f"LLM call failed after retries: {last_err}")
 
 
-_FENCE = re.compile(r"```[\w+-]*\n(.*?)```", re.S)
+# Fences count only at the start of a line, so "/// ```" inside a doc comment does not end the block.
+_OPEN = re.compile(r"^[ ]{0,3}```[\w+-]*[ \t]*\r?\n", re.M)
+_CLOSE = re.compile(r"^[ ]{0,3}```[ \t]*\r?$", re.M)
 
 
 def extract_code(text: str) -> str:
-    m = _FENCE.search(text)
-    return (m.group(1) if m else text).rstrip("\n") + "\n"
+    m = _OPEN.search(text)
+    if m:
+        text = text[m.end():]
+        end = _CLOSE.search(text)
+        text = text[: end.start()] if end else text.rstrip().removesuffix("```")
+    return text.rstrip("\n") + "\n"
 
 
 def extract_json(text: str) -> dict:
-    t = text.strip()
-    m = _FENCE.search(t)
-    if m:
-        t = m.group(1)
+    t = extract_code(text.strip())
     start, end = t.find("{"), t.rfind("}")
     if start == -1 or end == -1:
         raise ValueError("no JSON object found in model output")

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import AsyncIterator
+from typing import AsyncIterator, Callable
 
 from pydantic import BaseModel, Field
 
@@ -19,10 +19,13 @@ class EventBus:
         self.history: list[Event] = []
         self._subs: set[asyncio.Queue[Event]] = set()
         self.finished = False
+        self.sink: Callable[[Event], None] | None = None  # e.g. the on-disk event log
 
     def emit(self, type: str, **data) -> None:
         ev = Event(type=type, data=data)
         self.history.append(ev)
+        if self.sink:
+            self.sink(ev)
         for q in self._subs:
             q.put_nowait(ev)
         if type == "run.finished":

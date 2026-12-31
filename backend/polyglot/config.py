@@ -26,6 +26,16 @@ class Settings(BaseSettings):
     max_parallel_workers: int = 6
     cors_origins: str = "http://localhost:3000"
 
+    # Shared secret for the HTTP API. Without it the API refuses requests, unless
+    # allow_unauthenticated is switched on for a machine only you can reach.
+    api_token: str = ""
+    allow_unauthenticated: bool = False
+    # Accept any local path as repo_url over HTTP (the bundled examples always work).
+    allow_local_repos: bool = False
+
+    def secrets(self) -> list[str]:
+        return [s for s in (self.nebius_api_key, self.tavily_api_key, self.github_token, self.api_token) if s]
+
     @property
     def model_fast(self) -> str:
         return normalize_model_id(self.llm_fast)
@@ -37,6 +47,16 @@ class Settings(BaseSettings):
     @property
     def model_deep(self) -> str:
         return normalize_model_id(self.llm_deep)
+
+
+SECRET_ENV = {"NEBIUS_API_KEY", "TAVILY_API_KEY", "GITHUB_TOKEN", "API_TOKEN"}
+
+
+def redact(text: str, settings: Settings) -> str:
+    """Strip configured secrets from text that ends up in reports, events or logs."""
+    for secret in settings.secrets():
+        text = text.replace(secret, "[redacted]")
+    return text
 
 
 def get_settings() -> Settings:

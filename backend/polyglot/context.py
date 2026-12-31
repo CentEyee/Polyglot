@@ -30,3 +30,8 @@ class RunContext:
     flagged_steps: set[str] = field(default_factory=set)
     originals: dict[str, str] = field(default_factory=dict)
     signatures: list[SignatureChange] = field(default_factory=list)
+
+    def target_path(self, rel: str) -> str:
+        """Rust module a source file is translated into."""
+        node = self.graph.files.get(rel) if self.graph else None
+        return (node.target_path if node else "") or self.adapter.target_path(rel)

@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import re
-from typing import Callable
+from pathlib import Path
+from typing import Callable, Iterable
+
+from polyglot.paths import write_inside
 
 Codemod = Callable[[str, dict[str, str]], str | None]
 
@@ -47,21 +50,15 @@ def crate_name(instruction: str) -> str:
     return slug
 
 
-def ensure_rust_crate(root, modules: list[str]) -> list[str]:
-    """Create rust-port scaffolding. Returns files written."""
-    from pathlib import Path
-
-    port = Path(root) / "rust-port"
-    src = port / "src"
-    src.mkdir(parents=True, exist_ok=True)
+def ensure_rust_crate(root: Path, modules: Iterable[str]) -> list[str]:
+    """Create rust-port scaffolding whose lib.rs declares exactly `modules`. Returns files written."""
     written = []
-    toml = port / "Cargo.toml"
-    if not toml.exists():
-        toml.write_text(CRATE_TOML.format(name=crate_name("c_to_rust_port")))
+    if not (root / "rust-port" / "Cargo.toml").exists():
+        write_inside(root, "rust-port/Cargo.toml", CRATE_TOML.format(name=crate_name("c_to_rust_port")))
         written.append("rust-port/Cargo.toml")
     mods = sorted({Path(m).stem for m in modules if Path(m).stem != "lib"})
     lib = "//! Auto-generated C/C++ → Rust port crate.\n#![deny(unsafe_op_in_unsafe_fn)]\n\n"
     lib += "".join(f"pub mod {m};\n" for m in mods)
-    (src / "lib.rs").write_text(lib)
+    write_inside(root, "rust-port/src/lib.rs", lib)
     written.append("rust-port/src/lib.rs")
     return written
