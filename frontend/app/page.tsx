@@ -201,6 +201,7 @@ export default function Home() {
   const [health, setHealth] = useState<any>(null);
   const [token, setTokenState] = useState("");
   const [history, setHistory] = useState<RunSummary[]>([]);
+  const [historyState, setHistoryState] = useState({ loading: false, note: "", error: false });
   const [pastRunId, setPastRunId] = useState<string | null>(null);
   const [stage, setStage] = useState(-1);
   const [failed, setFailed] = useState(false);
@@ -218,8 +219,20 @@ export default function Home() {
   const timelineRef = useRef<HTMLOListElement | null>(null);
 
   const loadHistory = useCallback(async () => {
-    try { setHistory(await listRuns()); } catch { setHistory([]); }
+    setHistoryState({ loading: true, note: "", error: false });
+    try {
+      setHistory(await listRuns());
+      setHistoryState({ loading: false, note: `Updated ${new Date().toLocaleTimeString()}`, error: false });
+    } catch (err: any) {
+      // Keep the runs already on screen: a failed request does not mean there are none.
+      setHistoryState({ loading: false, note: `Could not load history: ${err.message}`, error: true });
+    }
   }, []);
+
+  function refresh() {
+    getHealth().then(setHealth).catch(() => setHealth({ ok: false }));
+    loadHistory();
+  }
 
   /* initial load */
   useEffect(() => {
@@ -425,15 +438,18 @@ export default function Home() {
         <div className="sb-section grow">
           <div className="sb-label">
             <span>History</span>
-            <button type="button" onClick={loadHistory}>refresh</button>
+            <button type="button" onClick={refresh} disabled={historyState.loading}>
+              {historyState.loading ? "refreshing…" : "refresh"}
+            </button>
           </div>
+          <p className={`sb-empty${historyState.error ? " alert" : ""}`} role="status">{historyState.note}</p>
           {active && (
             <div className="scope" role="group" aria-label="History filter">
               <button type="button" className={scope === "all" ? "on" : ""} onClick={() => setScope("all")}>All</button>
               <button type="button" className={scope === "project" ? "on" : ""} onClick={() => setScope("project")}>{active.name}</button>
             </div>
           )}
-          {visibleHistory.length === 0 && <p className="sb-empty">No past migrations yet</p>}
+          {visibleHistory.length === 0 && !historyState.loading && !historyState.error && <p className="sb-empty">No past migrations yet</p>}
           {visibleHistory.map((h) => (
             <button
               key={h.run_id}
