@@ -4,6 +4,7 @@ from pathlib import Path
 
 from polyglot.adapters.rust import RustAdapter
 from polyglot.models import CodeGraph, SignatureChange
+from polyglot.paths import read_inside
 
 
 def collect_signatures(root: Path, graph: CodeGraph | None) -> list[SignatureChange]:
@@ -19,10 +20,10 @@ def collect_signatures(root: Path, graph: CodeGraph | None) -> list[SignatureCha
 
     out: list[SignatureChange] = []
     for target, src_sigs in by_target.items():
-        path = root / target
-        if not path.exists():
+        text = read_inside(root, target)
+        if not text:
             continue
-        indexed = rust.index_source(path.read_text(errors="replace"), target)
+        indexed = rust.index_source(text, target)
         rust_sigs = {s.name: s.signature or s.name for s in indexed.symbols}
         used = set()
         for src in src_sigs:

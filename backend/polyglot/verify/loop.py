@@ -7,8 +7,10 @@ On exhaustion, implicated steps are reverted instead of shipping a red PR.
 from __future__ import annotations
 
 from polyglot.context import RunContext
+from polyglot.executor.codemods import ensure_rust_crate
 from polyglot.llm.client import Tier, extract_code
 from polyglot.models import Failure, TestSummary
+from polyglot.paths import read_inside, write_inside
 from polyglot.vcs import repo as git
 
 REPAIR_SYSTEM = """You repair a Rust file after a C/C++ → Rust migration broke `cargo test` or the build.
@@ -24,9 +26,10 @@ async def run_tests(ctx: RunContext, *, rust: bool = False) -> tuple[TestSummary
     cmd = adapter.test_command()
     res = await ctx.sandbox.run(cmd, ctx.root, timeout=900)
     summary, failures = adapter.parse_test_output(res.output, ctx.root)
-    if res.code != 0 and not failures:
-        failures = [Failure(id="<unparsed>", message="test command failed", trace=res.output[-4000:])]
+    if res.code != 0:
         summary.ok = False
+        if not failures:
+            failures = [Failure(id="<unparsed>", message="test command failed", trace=res.output[-4000:])]
     return summary, failures, res.output, res.code
 
 
@@ -46,10 +49,9 @@ def _new_failures(ctx: RunContext, failures: list[Failure]) -> list[Failure]:
 
 
 async def _repair_file(ctx: RunContext, rel: str, failure: Failure, tier: Tier) -> bool:
-    path = ctx.root / rel
-    if not path.exists():
+    source = read_inside(ctx.root, rel)
+    if not source:
         return False
-    source = path.read_text(errors="replace")
     prompt = (
         f"Migration: {ctx.request.instruction}\n"
         f"Failing: {failure.id}\n{failure.message}\n\nTrace:\n{failure.trace}\n\n"
@@ -58,7 +60,7 @@ async def _repair_file(ctx: RunContext, rel: str, failure: Failure, tier: Tier) 
     new = extract_code(await ctx.llm.complete(tier, REPAIR_SYSTEM, prompt))
     if ctx.target_adapter.check_syntax(new, rel) or new == source:
         return False
-    path.write_text(new)
+    write_inside(ctx.root, rel, new)
     return True
 
 
@@ -72,8 +74,6 @@ async def verify_and_repair(ctx: RunContext) -> tuple[TestSummary, int]:
             "tests.run", iteration=iters, passed=summary.passed, failed=summary.failed,
             errors=summary.errors, new_failures=[f.id for f in new], rust=True,
         )
-        if not new and summary.ok:
-            return summary, iters
         if not new:
             return summary, iters
         if iters >= max_iters:
@@ -104,17 +104,19 @@ async def verify_and_repair(ctx: RunContext) -> tuple[TestSummary, int]:
     stack = list(implicated)
     while stack:
         sid = stack.pop()
-        if sid in to_revert or sid not in by_id:
+        if sid in to_revert:
             continue
         to_revert.add(sid)
-        stack += by_id[sid].depends_on
+        stack += [s.id for s in by_id.values() if sid in s.depends_on]  # they need the module we remove
     for sid in sorted(to_revert):
         await git.restore_paths(ctx.root, by_id[sid].target_files, ctx.base_sha)
         ctx.flagged_steps.add(sid)
-        reason = "tests still failing after repairs; reverted" if sid in implicated else "reverted with a dependent step"
+        reason = "tests still failing after repairs; reverted" if sid in implicated else "reverted: depends on a reverted step"
         ctx.bus.emit("step.flagged", step=sid, reason=[reason])
     if to_revert:
         paths = [f for sid in to_revert for f in by_id[sid].target_files]
+        left = {t for s in by_id.values() for t in s.target_files if (ctx.root / t).is_file()}
+        paths += ensure_rust_crate(ctx.root, left)
         await git.commit_paths(ctx.root, paths, "revert: steps that could not be verified")
         summary, failures, _, _ = await run_tests(ctx, rust=True)
         ctx.bus.emit(

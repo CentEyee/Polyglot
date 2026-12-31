@@ -24,11 +24,13 @@ def waves(plan: Plan) -> list[list[PlanStep]]:
     return out
 
 
-def validate_and_repair(plan: Plan, existing_files: set[str], import_edges: list[tuple[str, str]]) -> list[str]:
+def validate_and_repair(plan: Plan, existing_files: set[str], import_edges: list[tuple[str, str]],
+                        targets: dict[str, str] | None = None) -> list[str]:
     """LLM proposes, code disposes: drop hallucinated paths, unique ownership, real include order."""
     notes: list[str] = []
     seen_ids: set[str] = set()
     owner: dict[str, str] = {}
+    unit_owner: dict[str, PlanStep] = {}  # Rust module -> the one step that writes it
     for s in plan.steps:
         if s.id in seen_ids:
             raise PlanError(f"duplicate step id {s.id}")
@@ -40,8 +42,16 @@ def validate_and_repair(plan: Plan, existing_files: set[str], import_edges: list
             elif f in owner:
                 notes.append(f"{f} claimed by {owner[f]} and {s.id}; kept in {owner[f]}")
             else:
-                owner[f] = s.id
-                kept.append(f)
+                unit = (targets or {}).get(f, f)
+                home = unit_owner.setdefault(unit, s)
+                owner[f] = home.id
+                if home is s:
+                    kept.append(f)
+                else:
+                    home.files.append(f)
+                    home.depends_on += s.depends_on
+                    home.allowed_symbol_changes += s.allowed_symbol_changes
+                    notes.append(f"moved {f} from {s.id} to {home.id}; both write {unit}")
         s.files = kept
     plan.steps = [s for s in plan.steps if s.files]
     ids = {s.id for s in plan.steps}

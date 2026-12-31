@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
 
 from polyglot.adapters.base import LanguageAdapter
@@ -43,11 +44,28 @@ def strip_noise(source: str) -> str:
     return STRING.sub('""', source)
 
 
+HEADER_EXT = {".h", ".hh", ".hpp", ".hxx"}
+
+# Rust keywords, plus names with a special meaning as a file or crate in rust-port/src.
+RESERVED_MODULES = {
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do",
+    "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl", "in", "let",
+    "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref", "return", "self",
+    "Self", "static", "struct", "super", "trait", "true", "try", "type", "typeof", "unsafe", "unsized",
+    "use", "virtual", "where", "while", "yield",
+    "lib", "main", "core", "std", "alloc", "_",
+}
+
+
+def module_name(raw: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9_]", "_", raw)
+    if name in RESERVED_MODULES or not re.match(r"[A-Za-z_]", name):
+        name = "mod_" + name
+    return name
+
+
 def rust_target(rel: str) -> str:
-    stem = Path(rel).stem.replace("-", "_")
-    if not stem.isidentifier():
-        stem = "mod_" + re.sub(r"[^A-Za-z0-9_]", "_", stem)
-    return f"rust-port/src/{stem}.rs"
+    return f"rust-port/src/{module_name(Path(rel).stem)}.rs"
 
 
 class CppAdapter(LanguageAdapter):
@@ -57,6 +75,37 @@ class CppAdapter(LanguageAdapter):
 
     def target_path(self, rel: str) -> str:
         return rust_target(rel)
+
+    def assign_targets(self, rels: list[str]) -> dict[str, str]:
+        """One Rust module per translation unit; same-named files in different folders stay separate."""
+        by_stem: dict[str, dict[str, list[str]]] = {}
+        for rel in sorted(rels):
+            p = Path(rel)
+            by_stem.setdefault(p.stem, {}).setdefault(p.parent.as_posix(), []).append(rel)
+
+        units: list[tuple[str, str, list[str]]] = []  # (folder, stem, files)
+        for stem, dirs in by_stem.items():
+            impl = [d for d, fs in dirs.items() if any(Path(f).suffix not in HEADER_EXT for f in fs)]
+            for d in [d for d in dirs if impl and d not in impl]:
+                # include/net/util.h belongs to src/net/util.c, and include/a.h to the only a.c.
+                homes = impl if len(impl) == 1 else [i for i in impl if Path(i).name == Path(d).name]
+                if len(homes) == 1:
+                    dirs[homes[0]] += dirs.pop(d)
+            units += [(d, stem, fs) for d, fs in dirs.items()]
+
+        plain = Counter(module_name(stem).lower() for _, stem, _ in units)
+        out: dict[str, str] = {}
+        used: set[str] = set()
+        for d, stem, fs in units:
+            name = module_name(stem)
+            if plain[name.lower()] > 1:
+                name = module_name("_".join([*(x for x in Path(d).parts if x != "."), stem]))
+            base, n = name, 2
+            while name.lower() in used:
+                name, n = f"{base}_{n}", n + 1
+            used.add(name.lower())
+            out.update({f: f"rust-port/src/{name}.rs" for f in fs})
+        return out
 
     def index_source(self, source: str, rel: str) -> FileNode:
         text = strip_noise(source)

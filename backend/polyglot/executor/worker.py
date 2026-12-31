@@ -13,6 +13,7 @@ from polyglot.context import RunContext
 from polyglot.executor.codemods import REGISTRY, ensure_rust_crate
 from polyglot.llm.client import ESCALATE, TIER_BY_RISK, extract_code
 from polyglot.models import PlanStep, StepOutcome
+from polyglot.paths import read_inside, write_inside
 from polyglot.planner.dag import waves
 from polyglot.vcs import repo as git
 
@@ -42,10 +43,10 @@ def _prompt(ctx: RunContext, step: PlanStep, sources: dict[str, str], target: st
     dep_files = sorted({b for a, b in ctx.graph.edges if a in sources})
     contract_parts = []
     for d in dep_files:
-        t = ctx.adapter.target_path(d)
-        p = ctx.root / t
-        if p.exists():
-            contract_parts.append(f"// {t}\n" + p.read_text(errors="replace")[:2500])
+        t = ctx.target_path(d)
+        text = read_inside(ctx.root, t)
+        if text:
+            contract_parts.append(f"// {t}\n" + text[:2500])
         elif d in ctx.graph.files:
             contract_parts.append(f"{d}: " + ", ".join(s.signature or s.name for s in ctx.graph.files[d].symbols[:20]))
     contract = "\n\n".join(contract_parts) or "(no in-repo dependencies translated yet)"
@@ -59,14 +60,13 @@ def _prompt(ctx: RunContext, step: PlanStep, sources: dict[str, str], target: st
 
 
 async def migrate_unit(ctx: RunContext, step: PlanStep, files: list[str], target: str) -> FileResult:
-    sources = {rel: (ctx.root / rel).read_text(errors="replace") for rel in files}
-    dest: Path = ctx.root / target
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    sources = {rel: read_inside(ctx.root, rel) for rel in files}
+    current = read_inside(ctx.root, target)
 
-    if step.strategy == "codemod" and step.codemod in REGISTRY and dest.exists():
-        new = REGISTRY[step.codemod](dest.read_text(errors="replace"), step.codemod_args)
+    if step.strategy == "codemod" and step.codemod in REGISTRY and current:
+        new = REGISTRY[step.codemod](current, step.codemod_args)
         if new is not None and not ctx.target_adapter.check_syntax(new, target):
-            dest.write_text(new)
+            write_inside(ctx.root, target, new)
             return FileResult(files[0], True, used_codemod=True, target=target)
 
     old_symbols = set()
@@ -90,7 +90,7 @@ async def migrate_unit(ctx: RunContext, step: PlanStep, files: list[str], target
                 errors = [f"C symbol `{n}` has no Rust counterpart (rename it or list it in allowed_symbol_changes)"
                           for n in sorted(lost)[:8]]
         if not errors:
-            dest.write_text(new)
+            write_inside(ctx.root, target, new)
             return FileResult(files[0], True, target=target)
         feedback = errors
         tier = ESCALATE[tier]
@@ -103,7 +103,7 @@ async def _run_step(ctx: RunContext, step: PlanStep, sem: asyncio.Semaphore) -> 
     for rel in step.files:
         if Path(rel).suffix not in ctx.adapter.extensions:
             continue
-        groups.setdefault(ctx.adapter.target_path(rel), []).append(rel)
+        groups.setdefault(ctx.target_path(rel), []).append(rel)
     if not groups and step.target_files:
         groups = {t: step.files for t in step.target_files}
 
@@ -118,7 +118,7 @@ async def _run_step(ctx: RunContext, step: PlanStep, sem: asyncio.Semaphore) -> 
 
 
 async def execute_plan(ctx: RunContext) -> list[StepOutcome]:
-    modules = [ctx.adapter.target_path(f) for f in ctx.graph.files]
+    modules: set[str] = set()  # only modules that exist may be declared in lib.rs
     scaffold = ensure_rust_crate(ctx.root, modules)
     if scaffold:
         await git.commit_paths(ctx.root, scaffold, "chore: scaffold rust-port crate")
@@ -151,6 +151,7 @@ async def execute_plan(ctx: RunContext) -> list[StepOutcome]:
                                             notes=[e for r in bad for e in r.errors][:6]))
                 ctx.bus.emit("step.flagged", step=step.id, reason=[r.path for r in bad])
                 continue
+            modules.update(targets)
             ensure_rust_crate(ctx.root, modules)
             sha = await git.commit_paths(ctx.root, targets + ["rust-port/src/lib.rs"], f"migrate: {step.title}")
             outcomes.append(StepOutcome(step_id=step.id, title=step.title, status="done",

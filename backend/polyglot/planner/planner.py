@@ -37,16 +37,9 @@ def _user_prompt(ctx: RunContext) -> str:
     )
 
 
-def _group_units(ctx: RunContext) -> dict[str, list[str]]:
-    groups: dict[str, list[str]] = {}
-    for rel in ctx.graph.files:
-        target = ctx.adapter.target_path(rel)
-        groups.setdefault(target, []).append(rel)
-    return groups
-
-
 async def build_plan(ctx: RunContext) -> tuple[Plan, list[str]]:
     existing = set(ctx.graph.files) | set(ctx.adapter.manifest_files(ctx.root))
+    targets = {rel: ctx.target_path(rel) for rel in ctx.graph.files}
     feedback = ""
     last_err: Exception | None = None
     notes: list[str] = []
@@ -54,7 +47,7 @@ async def build_plan(ctx: RunContext) -> tuple[Plan, list[str]]:
         raw = await ctx.llm.complete(Tier.DEEP, PLAN_SYSTEM, _user_prompt(ctx) + feedback, json_mode=True)
         try:
             plan = Plan(**extract_json(raw))
-            notes = validate_and_repair(plan, existing, ctx.graph.edges)
+            notes = validate_and_repair(plan, existing, ctx.graph.edges, targets)
             break
         except Exception as e:
             last_err = e
@@ -69,9 +62,9 @@ async def build_plan(ctx: RunContext) -> tuple[Plan, list[str]]:
             id="auto-uncovered", title="Translate remaining translation units", files=missing, risk="medium",
         ))
         notes.append(f"added auto-uncovered for {len(missing)} file(s)")
-        notes += validate_and_repair(plan, existing, ctx.graph.edges)
+        notes += validate_and_repair(plan, existing, ctx.graph.edges, targets)
 
     # Fill target_files from the C adapter mapping so the executor writes a Rust crate, not over C.
     for s in plan.steps:
-        s.target_files = sorted({ctx.adapter.target_path(f) for f in s.files if Path(f).suffix in ctx.adapter.extensions})
+        s.target_files = sorted({ctx.target_path(f) for f in s.files if Path(f).suffix in ctx.adapter.extensions})
     return plan, notes

@@ -40,7 +40,7 @@ class FailThenOkSandbox:
     async def run(self, cmd: list[str], cwd: Path, timeout: int = 600) -> ExecResult:
         if cmd and cmd[0] == "make":
             return ExecResult(0, "PASS test_add\n")
-        if cmd and cmd[0] == "cargo":
+        if cmd[:2] == ["cargo", "test"]:
             self.cargo_runs += 1
             if self.cargo_runs == 1:
                 return ExecResult(

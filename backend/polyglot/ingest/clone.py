@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import asyncio
 import shutil
 from pathlib import Path
+
+from polyglot.vcs import repo as git
 
 
 async def clone_repo(repo_url: str, ref: str, dest: Path) -> Path:
@@ -10,14 +11,20 @@ async def clone_repo(repo_url: str, ref: str, dest: Path) -> Path:
     if dest.exists():
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    args = ["git", "clone", "--depth", "1"]
+
+    local = Path(repo_url)
+    if local.is_dir() and not (local / ".git").exists() and not (local / "HEAD").exists():
+        # A plain folder, such as examples/c-satadd inside this repo: snapshot it into a new repo.
+        shutil.copytree(local, dest, symlinks=True)
+        await git.git(dest, "init", "-q")
+        await git.git(dest, "add", "-A")
+        await git.git(dest, "commit", "-q", "--allow-empty", "-m", "import")
+        return dest
+
+    if local.exists():
+        repo_url = str(local.resolve())  # git runs from another folder
+    args = ["clone", "--depth", "1"]
     if ref and "://" in repo_url:
         args += ["--branch", ref]
-    args += [repo_url, str(dest)]
-    proc = await asyncio.create_subprocess_exec(
-        *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
-    )
-    out, _ = await proc.communicate()
-    if proc.returncode != 0:
-        raise RuntimeError(f"clone failed: {out.decode(errors='replace')}")
+    await git.git(dest.parent, *args, "--", repo_url, str(dest.resolve()))
     return dest
