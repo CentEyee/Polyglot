@@ -66,14 +66,14 @@ def handler_ok(tier, system, user):
     if "planning" in system:
         return json.dumps(PLAN)
     if "repair" in system:
-        return f"```rust\n{RUST_OK}```"
+        return f"```rust\n{RUST_OK}// repaired\n```"
     if "satadd" in user or "File:" in user or "Write Rust" in user or "translation unit" in user:
         return f"```rust\n{RUST_OK}```"
     raise AssertionError(system[:60] + " | " + user[:80])
 
 
 def settings(tmp_path) -> Settings:
-    return Settings(workdir=str(tmp_path / "work"), tavily_api_key="", nebius_api_key="test")
+    return Settings(_env_file=None, workdir=str(tmp_path / "work"), tavily_api_key="", nebius_api_key="test")
 
 
 async def test_happy_path_writes_rust_crate(repo, tmp_path):
@@ -98,3 +98,4 @@ async def test_repair_loop_on_cargo_failure(repo, tmp_path):
     )
     assert report.status == "success", report.notes
     assert report.repair_iterations >= 1
+    assert "// repaired" in (ctx.root / "rust-port" / "src" / "satadd.rs").read_text()

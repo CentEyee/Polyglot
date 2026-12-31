@@ -5,7 +5,7 @@
             │ form → live timeline (SSE) → C|Rust + stats │
             └──────────────┬────────────────────────────┘
                            │ POST /runs   GET /runs/{id}/events|diff|pairs|report
-                    FastAPI  (Nebius Serverless Endpoint)
+                    FastAPI  (Render; API_TOKEN required)
                            │
         ┌──────────────────┴──────────── orchestrator.run_migration ─────────────────────────┐
         │ 1 ingest     clone → C/C++ adapter → optional `make test` BASELINE                   │
@@ -41,12 +41,12 @@
 - **LLM proposes, code disposes.** Hallucinated paths are dropped; include order is taken from the real graph.
 - **Translate into `rust-port/`, don't clobber C.** Reviewers can diff behavior, not lose the original.
 - **Baseline first.** Pre-existing `make test` failures are not blamed on the port.
-- **Revert, don't force.** A step that cannot pass `cargo test` is reverted with its dependents.
-- **Secrets isolation.** Sandbox env is scrubbed; `GITHUB_TOKEN` exists only in the PR step.
+- **Revert, don't force.** A step that cannot pass `cargo test` is reverted with its dependents, and the revert is committed.
+- **Secrets isolation.** Sandbox env is scrubbed; `GITHUB_TOKEN` is used only in the PR step. Only `SANDBOX=docker` isolates untrusted code; see the README.
 
 ## Honest gaps (say these in the demo)
 
 - C parsing is a structured regex/AST-lite pass, not clang. Swap in `libclang` for production fidelity.
 - Per-file Rust syntax is brace + shape checks; `cargo test` is the real oracle.
-- Run state is in-process. Restarting the API drops live runs.
+- Live runs are in-process, so restarting the API drops them. Finished runs are kept on disk under `WORKDIR/runs`.
 - Nested Docker is usually unavailable on Serverless Jobs; the job container *is* the sandbox.

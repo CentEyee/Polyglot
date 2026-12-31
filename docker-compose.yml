@@ -2,6 +2,8 @@ services:
   api:
     build: .
     env_file: .env
+    environment:
+      SANDBOX: local  # no docker inside the container, so only migrate repos you trust
     ports: ["8000:8000"]
     volumes:
       - ./examples:/app/examples

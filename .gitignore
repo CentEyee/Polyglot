@@ -17,5 +17,4 @@ build/
 .DS_Store
 rust-port/target/
 examples/**/target/
-.env
-'.env'
+examples/c-satadd/tests/test_satadd
