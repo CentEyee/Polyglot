@@ -1,0 +1,215 @@
+"""One test per bug that once shipped, so none of them can come back quietly."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import polyglot.orchestrator as orchestrator
+from polyglot.adapters.cpp import CppAdapter
+from polyglot.adapters.rust import RustAdapter
+from polyglot.config import Settings
+from polyglot.events import EventBus
+from polyglot.ingest.clone import clone_repo
+from polyglot.llm.client import extract_code
+from polyglot.models import MigrationRequest, Plan, PlanStep
+from polyglot.planner.dag import validate_and_repair
+from polyglot.sandbox.base import ExecResult, LocalSandbox
+from polyglot.store import load_events, load_report
+from polyglot.vcs import pr
+from tests.fakes import OkSandbox, ScriptedLLM
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def make_repo(tmp_path: Path, files: dict[str, str]) -> Path:
+    r = tmp_path / "origin"
+    for name, text in files.items():
+        (r / name).parent.mkdir(parents=True, exist_ok=True)
+        (r / name).write_text(text)
+    for c in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]):
+        subprocess.run(["git", *c], cwd=r, check=True)
+    return r
+
+
+def settings(tmp_path: Path, **kw) -> Settings:
+    return Settings(_env_file=None, workdir=str(tmp_path / "work"), nebius_api_key="x", tavily_api_key="", **kw)
+
+
+def scripted(steps: list[dict]) -> ScriptedLLM:
+    n = 0
+
+    def handler(tier, system, user):
+        nonlocal n
+        if "planning" in system:
+            return json.dumps({"summary": "s", "steps": steps})
+        n += 1
+        return f"```rust\npub fn a() {{}}\npub fn b() {{}}\npub fn c() {{}}\n// {n}\n```"
+
+    return ScriptedLLM(handler)
+
+
+class CargoSandbox(OkSandbox):
+    """cargo test prints whatever `result(root)` says."""
+
+    def __init__(self, result):
+        self.result = result
+
+    async def run(self, cmd, cwd, timeout=600):
+        if cmd[:2] == ["cargo", "test"]:
+            return self.result(cwd)
+        return await super().run(cmd, cwd, timeout)
+
+
+async def test_revert_is_committed_and_takes_dependents_not_dependencies(tmp_path):
+    repo = make_repo(tmp_path, {
+        "a.h": "int a(void);\n", "a.c": '#include "a.h"\nint a(void) { return 1; }\n',
+        "b.h": '#include "a.h"\nint b(void);\n', "b.c": '#include "b.h"\nint b(void) { return a(); }\n',
+        "c.c": '#include "b.h"\nint c(void) { return b(); }\n',
+    })
+    steps = [{"id": "A", "title": "A", "files": ["a.h", "a.c"]}, {"id": "B", "title": "B", "files": ["b.h", "b.c"]},
+             {"id": "C", "title": "C", "files": ["c.c"]}]
+
+    def result(root):
+        if (root / "rust-port/src/b.rs").exists():
+            return ExecResult(101, "error[E0425]: bad\n --> src/b.rs:1:1\n")
+        return ExecResult(0, "test result: ok. 1 passed; 0 failed;\n")
+
+    report, ctx = await orchestrator.run_migration(
+        MigrationRequest(repo_url=str(repo), ref=""), settings(tmp_path), scripted(steps), EventBus(),
+        sandbox=CargoSandbox(result))
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=ctx.root, capture_output=True, text=True, check=True).stdout
+
+    assert ctx.flagged_steps == {"B", "C"}
+    assert git("ls-tree", "-r", "--name-only", "HEAD", "rust-port/src").split() == [
+        "rust-port/src/a.rs", "rust-port/src/lib.rs"]
+    assert git("status", "--short") == ""
+    lib = (ctx.root / "rust-port/src/lib.rs").read_text()
+    assert "pub mod a;" in lib and "pub mod b;" not in lib and "pub mod c;" not in lib
+    assert report.status == "success"
+
+
+@pytest.mark.parametrize("output,status", [
+    ("test result: ok. 0 passed; 0 failed;\n", "partial"),
+    ("test result: ok. 1 passed; 0 failed;\n", "success"),
+])
+async def test_pr_only_for_verified_runs(tmp_path, monkeypatch, output, status):
+    opened = []
+
+    async def fake_pr(*args):
+        opened.append(args)
+        return "https://example.invalid/pr/1"
+
+    monkeypatch.setattr(orchestrator.pull_request, "open_pull_request", fake_pr)
+    repo = make_repo(tmp_path, {"a.c": "int a(void) { return 1; }\n"})
+    report, _ = await orchestrator.run_migration(
+        MigrationRequest(repo_url=str(repo), ref="", open_pr=True), settings(tmp_path, github_token="tok"),
+        scripted([{"id": "A", "title": "A", "files": ["a.c"]}]), EventBus(),
+        sandbox=CargoSandbox(lambda root: ExecResult(0, output)))
+    assert report.status == status
+    assert bool(opened) == (status == "success")
+
+
+async def test_failed_push_never_exposes_the_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:1")  # no real network
+    repo = make_repo(tmp_path, {"a.c": "int a(void) { return 1; }\n"})
+    with pytest.raises(RuntimeError) as err:
+        await pr.open_pull_request(repo, "https://github.com/o/n", "main", "b", "t", "b", "SECRETTOKEN")
+    assert "SECRETTOKEN" not in str(err.value) and "127.0.0.1" in str(err.value)
+
+    async def leaky(*args):
+        raise RuntimeError("boom SECRETTOKEN")
+
+    monkeypatch.setattr(orchestrator.pull_request, "open_pull_request", leaky)
+    s, bus = settings(tmp_path, github_token="SECRETTOKEN"), EventBus()
+    report, _ = await orchestrator.run_migration(
+        MigrationRequest(repo_url=str(repo), ref="", open_pr=True), s,
+        scripted([{"id": "A", "title": "A", "files": ["a.c"]}]), bus, sandbox=OkSandbox(), run_id="0" * 8)
+    assert report.status == "success" and "could not open" in report.notes[0]
+    assert "SECRETTOKEN" not in json.dumps([e.model_dump() for e in bus.history])
+    assert load_report(s, "0" * 8)["status"] == "success"
+    assert load_events(s, "0" * 8)[-1]["type"] == "run.finished"
+
+
+def test_pr_repo_name_may_contain_dots():
+    assert pr.parse_repo("https://github.com/o/lib.c") == ("o", "lib.c")
+    assert pr.parse_repo("git@github.com:o/n.git") == ("o", "n")
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="needs /proc and a normal user")
+def test_local_sandbox_hides_api_keys():
+    code = (
+        "import asyncio, pathlib; from polyglot.sandbox.base import LocalSandbox;"
+        "print(asyncio.run(LocalSandbox().run(['sh', '-c', 'cat /proc/$PPID/environ; env'], pathlib.Path('.'))).output)"
+    )
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "backend"), "NEBIUS_API_KEY": "PLANTED"}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    assert "PLANTED" not in out and "PATH=" in out
+
+
+async def test_missing_tool_is_reported_not_raised():
+    assert (await LocalSandbox().run(["no-such-tool"], Path("."))).code == 127
+
+
+async def test_missing_cargo_stops_before_spending_tokens(tmp_path):
+    class NoCargo(OkSandbox):
+        async def run(self, cmd, cwd, timeout=600):
+            return ExecResult(127, "command not found: cargo")
+
+    llm = scripted([])
+    report, _ = await orchestrator.run_migration(
+        MigrationRequest(repo_url=str(make_repo(tmp_path, {"a.c": "int a;\n"})), ref=""),
+        settings(tmp_path), llm, EventBus(), sandbox=NoCargo())
+    assert report.status == "failed" and "cargo is not available" in report.notes[0] and llm.calls == []
+
+
+def test_symlinked_sources_are_ignored(tmp_path):
+    (tmp_path / "secret").write_text("TOP")
+    root = tmp_path / "r"
+    root.mkdir()
+    (root / "ok.c").write_text("int a;")
+    (root / "evil.c").symlink_to(tmp_path / "secret")
+    assert CppAdapter().source_files(root) == ["ok.c"]
+
+
+def test_modules_do_not_collide_or_use_reserved_names():
+    t = CppAdapter().assign_targets(["net/util.c", "net/util.h", "fs/util.c", "lib.c", "type.c", "main.c",
+                                     "src/x.c", "include/x.h", "a-b.c", "a_b.c"])
+    names = {k: Path(v).stem for k, v in t.items()}
+    assert names["net/util.c"] == names["net/util.h"] == "net_util" and names["fs/util.c"] == "fs_util"
+    assert (names["lib.c"], names["type.c"], names["main.c"]) == ("mod_lib", "mod_type", "mod_main")
+    assert names["src/x.c"] == names["include/x.h"] == "x"
+    assert names["a-b.c"] != names["a_b.c"]
+
+
+def test_header_and_source_split_over_steps_are_rejoined():
+    p = Plan(summary="", steps=[PlanStep(id="h", title="h", files=["a.h"]), PlanStep(id="c", title="c", files=["a.c"])])
+    validate_and_repair(p, {"a.h", "a.c"}, [("a.c", "a.h")], {"a.h": "a.rs", "a.c": "a.rs"})
+    assert [s.files for s in p.steps] == [["a.h", "a.c"]]
+
+
+def test_valid_rust_is_accepted():
+    code = "/// ```\n/// assert!(open('{'));\n/// ```\npub fn open<'a>(c: char) -> bool { c == '{' || \"}}\".is_empty() }\n"
+    assert extract_code(f"Here you go:\n```rust\n{code}```\nDone.") == code
+    r = RustAdapter()
+    assert r.check_syntax(code, "x.rs") == []
+    assert r.check_syntax("pub const MAX: i32 = 3;\n", "x.rs") == []
+    assert r.check_syntax("pub fn a() { ", "x.rs") and r.check_syntax("// nothing", "x.rs")
+
+
+def test_cargo_output_doc_test_failure_and_empty_suite():
+    r = RustAdapter()
+    s, failures = r.parse_test_output(
+        "test result: ok. 3 passed; 0 failed;\ntest src/a.rs - add (line 2) ... FAILED\n"
+        "test result: FAILED. 0 passed; 1 failed;\n", Path("."))
+    assert not s.ok and (s.passed, s.failed) == (3, 1) and failures
+    assert not r.parse_test_output("test result: ok. 0 passed; 0 failed;\n", Path("."))[0].ok
+
+
+async def test_bundled_example_can_be_cloned(tmp_path):
+    root = await clone_repo(str(ROOT / "examples" / "c-satadd"), "", tmp_path / "c")
+    assert (root / "src" / "satadd.c").is_file() and (root / ".git").is_dir()

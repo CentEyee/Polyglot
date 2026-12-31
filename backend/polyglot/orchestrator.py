@@ -144,6 +144,9 @@ async def run_migration(
         report.status, report.notes = "failed", [f"{type(e).__name__}: {error}"]
         report.wall_seconds = time.time() - t0
         bus.emit("run.error", error=error)
-    save_report(settings, run_id, report.model_dump())
+    try:
+        save_report(settings, run_id, report.model_dump())
+    except OSError as e:  # e.g. disk full; the live run must still finish
+        report.notes.append(f"report was not saved: {e}")
     bus.emit("run.finished", status=report.status, report=report.model_dump())
     return report, ctx

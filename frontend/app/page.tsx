@@ -1,8 +1,6 @@
 "use client";
-import {  useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  API,
-  EVENT_TYPES,
   Pair,
   RunEvent,
   RunSummary,
@@ -13,6 +11,9 @@ import {
   listRuns,
   fetchReport,
   startRun,
+  streamEvents,
+  getToken,
+  setToken,
 } from "../lib/api";
 
 /* ------------------------------------------------------------------ types */
@@ -67,8 +68,8 @@ function describe(e: RunEvent): Row | null {
     case "tests.run":
       return {
         text: `cargo test: ${d.passed} passed, ${d.failed + d.errors} failing`,
-        detail: (d.new_failures || []).length ? `${d.new_failures.length} to repair` : "clean",
-        tone: (d.new_failures || []).length ? "bad" : "ok",
+        detail: (d.new_failures || []).length ? `${d.new_failures.length} to repair` : d.passed ? "clean" : "the crate has no tests",
+        tone: (d.new_failures || []).length ? "bad" : d.passed ? "ok" : "warn",
       };
     case "repair.applied":
       return { text: `Repaired ${d.path}`, detail: `${d.tier} · round ${d.iteration}`, tone: "warn" };
@@ -198,6 +199,7 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [health, setHealth] = useState<any>(null);
+  const [token, setTokenState] = useState("");
   const [history, setHistory] = useState<RunSummary[]>([]);
   const [pastRunId, setPastRunId] = useState<string | null>(null);
   const [stage, setStage] = useState(-1);
@@ -212,7 +214,6 @@ export default function Home() {
   const [showNew, setShowNew] = useState(false);
   const [draft, setDraft] = useState({ name: "", repo: "", ref: "main" });
 
-  const es = useRef<EventSource | null>(null);
   const startedAt = useRef(0);
   const timelineRef = useRef<HTMLOListElement | null>(null);
 
@@ -222,6 +223,7 @@ export default function Home() {
 
   /* initial load */
   useEffect(() => {
+    setTokenState(getToken());
     getHealth().then(setHealth).catch(() => setHealth({ ok: false }));
     loadHistory();
     const saved = localStorage.getItem("pg.sidebar");
@@ -303,7 +305,7 @@ export default function Home() {
   }
 
   /* runs */
-  async function useExample() {
+  async function loadExample() {
     try {
       const d = await getDemo();
       setRepo(d.repo_url);
@@ -312,6 +314,11 @@ export default function Home() {
     } catch (err: any) {
       setError(err.message);
     }
+  }
+
+  async function loadCode(id: string) {
+    try { setDiff(await getDiff(id)); } catch {}
+    try { setPairs(await getPairs(id)); } catch {}
   }
 
   async function loadPastRun(id: string) {
@@ -323,6 +330,8 @@ export default function Home() {
       setRows([]); setDiff(""); setPairs([]); setWaves([]); setError("");
       setStage(5);
       setFailed(r?.status === "failed");
+      setActivePair(0);
+      await loadCode(id);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -345,30 +354,22 @@ export default function Home() {
         save("pg.runProject", map);
       }
       loadHistory();
-      const src = new EventSource(`${API}/runs/${id}/events`);
-      es.current = src;
-      EVENT_TYPES.forEach((t) =>
-        src.addEventListener(t, async (m) => {
-          const e: RunEvent = JSON.parse((m as MessageEvent).data);
-          const row = describe(e);
-          if (row) setRows((r) => [...r, row]);
-          const s = STAGE_OF[t];
-          const failedFinish = t === "run.finished" && e.data.report?.status === "failed";
-          if (s !== undefined && !failedFinish) setStage((prev) => Math.max(prev, s));
-          if (t === "run.error") { setFailed(true); setStage((prev) => Math.max(prev, 0)); }
-          if (t === "plan.ready") setWaves(e.data.waves || []);
-          if (t === "run.finished") {
-            src.close();
-            setReport(e.data.report);
-            setFailed(e.data.report?.status === "failed");
-            setBusy(false);
-            try { setDiff(await getDiff(id)); } catch {}
-            try { setPairs(await getPairs(id)); } catch {}
-            loadHistory();
-          }
-        })
-      );
-      src.onerror = () => { src.close(); setBusy(false); };
+      let final: any = null;
+      await streamEvents(id, (e) => {
+        const row = describe(e);
+        if (row) setRows((r) => [...r, row]);
+        const s = STAGE_OF[e.type];
+        const failedFinish = e.type === "run.finished" && e.data.report?.status === "failed";
+        if (s !== undefined && !failedFinish) setStage((prev) => Math.max(prev, s));
+        if (e.type === "run.error") { setFailed(true); setStage((prev) => Math.max(prev, 0)); }
+        if (e.type === "plan.ready") setWaves(e.data.waves || []);
+        if (e.type === "run.finished") final = e.data.report;
+      });
+      setReport(final);
+      setFailed(final?.status === "failed");
+      setBusy(false);
+      await loadCode(id);
+      loadHistory();
     } catch (err: any) {
       setError(err.message);
       setBusy(false);
@@ -500,6 +501,13 @@ export default function Home() {
             <label className="wide">Migration instruction
               <textarea rows={2} required value={instruction} onChange={(e) => setInstruction(e.target.value)} />
             </label>
+            {health?.auth_required && (
+              <label className="wide">API token (the server&apos;s API_TOKEN; stored only in this browser)
+                <input type="password" autoComplete="off" value={token}
+                  onChange={(e) => { setTokenState(e.target.value); setToken(e.target.value.trim()); }}
+                  onBlur={loadHistory} />
+              </label>
+            )}
             <label className="check wide">
               <input type="checkbox" checked={openPr} onChange={(e) => setOpenPr(e.target.checked)} />
               Open a GitHub pull request when cargo test is clean (needs GITHUB_TOKEN)
@@ -509,16 +517,16 @@ export default function Home() {
           <p className={health?.ok && health?.token_factory ? "health ok" : "health"}>
             API {health?.ok ? "up" : "down"} · Token Factory {health?.token_factory ? "key loaded" : "missing NEBIUS_API_KEY"} ·
             Tavily {health?.tavily ? "on" : "off"} · GitHub {health?.github ? "on" : "off"}
-            {" · "}<button type="button" className="link-btn" onClick={useExample}>Load bundled satadd example</button>
+            {" · "}<button type="button" className="link-btn" onClick={loadExample}>Load bundled satadd example</button>
             {active && <>{" · "}<button type="button" className="link-btn" onClick={updateProject}>Save settings to “{active.name}”</button></>}
           </p>
 
-          {error && <p className="alert" role="alert">Could not start: {error}</p>}
+          {error && <p className="alert" role="alert">{error}</p>}
 
           {pastRunId && (
             <div className="notice">
-              <span>Viewing saved run <b>{pastRunId}</b>. Code views are only available for live runs.</span>
-              <button type="button" className="ghost-btn" onClick={() => { setPastRunId(null); setReport(null); setStage(-1); }}>Close</button>
+              <span>Viewing saved run <b>{pastRunId}</b>.</span>
+              <button type="button" className="ghost-btn" onClick={() => { setPastRunId(null); setReport(null); setStage(-1); setDiff(""); setPairs([]); }}>Close</button>
             </div>
           )}
 
@@ -546,6 +554,10 @@ export default function Home() {
               </span>
               {report.pr_url && <a href={report.pr_url} target="_blank" rel="noreferrer">Open pull request →</a>}
             </div>
+          )}
+
+          {report?.notes?.length > 0 && !busy && (
+            <div className="notice"><span>{report.notes.join(" · ")}</span></div>
           )}
 
           {report && (
