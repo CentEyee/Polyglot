@@ -15,6 +15,7 @@ import {
   getToken,
   setToken,
 } from "../lib/api";
+import { backUp, savedRun, savedRuns } from "../lib/saved";
 
 /* ------------------------------------------------------------------ types */
 type Row = { text: string; detail?: string; tone: "" | "ok" | "bad" | "warn" };
@@ -67,7 +68,9 @@ function describe(e: RunEvent): Row | null {
       return { text: `Needs a human: ${d.step}`, detail: (d.reason ?? []).join("; "), tone: "warn" };
     case "tests.run":
       return {
-        text: `cargo test: ${d.passed} passed, ${d.failed + d.errors} failing`,
+        text: d.passed + d.failed > 0 ? `cargo test: ${d.passed} passed, ${d.failed + d.errors} failing`
+          : d.errors ? "cargo test: the Rust code does not compile yet, so no tests ran"
+          : "cargo test: no tests ran",
         detail: (d.new_failures || []).length ? `${d.new_failures.length} to repair` : d.passed ? "clean" : "the crate has no tests",
         tone: (d.new_failures || []).length ? "bad" : d.passed ? "ok" : "warn",
       };
@@ -222,11 +225,16 @@ export default function Home() {
 
   const loadHistory = useCallback(async () => {
     setHistoryState({ loading: true, note: "", error: false });
+    const local = (await savedRuns()).map((r) => r.summary);
     try {
-      setHistory(await listRuns());
+      const runs = await listRuns();
+      const onServer = new Set(runs.map((r) => r.run_id));
+      setHistory([...runs, ...local.filter((r) => !onServer.has(r.run_id))]);
       setHistoryState({ loading: false, note: `Updated ${new Date().toLocaleTimeString()}`, error: false });
+      backUp(runs);
     } catch (err: any) {
       // Keep the runs already on screen: a failed request does not mean there are none.
+      setHistory((shown) => (shown.length ? shown : local));
       setHistoryState({ loading: false, note: `Could not load history: ${err.message}`, error: true });
     }
   }, []);
@@ -344,12 +352,14 @@ export default function Home() {
     setPastRunId(null); setReport(null); setStage(-1); setFailed(false); setElapsed(0); setActivePair(0);
     setRows([]); setDiff(""); setPairs([]); setWaves([]); setError("");
     try {
-      const r = await fetchReport(id);
+      const saved = await savedRun(id); // a finished run never changes
+      const r = saved ? saved.report : await fetchReport(id);
       setPastRunId(id);
       setReport(r);
       setStage(5);
       setFailed(r?.status === "failed");
-      await loadCode(id);
+      if (saved) { setDiff(saved.diff); setPairs(saved.pairs); }
+      else await loadCode(id);
     } catch (err: any) {
       setError(`Could not open run ${id}: ${err.message}`);
     } finally {
@@ -456,7 +466,11 @@ export default function Home() {
               <button type="button" className={scope === "project" ? "on" : ""} onClick={() => setScope("project")}>{active.name}</button>
             </div>
           )}
-          {visibleHistory.length === 0 && !historyState.loading && !historyState.error && <p className="sb-empty">No past migrations yet</p>}
+          {visibleHistory.length === 0 && !historyState.loading && !historyState.error && (
+            <p className="sb-empty">
+              {history.length ? `No migrations started from “${active?.name}” yet. All shows ${history.length} more.` : "No past migrations yet"}
+            </p>
+          )}
           {visibleHistory.map((h) => (
             <button
               key={h.run_id}
