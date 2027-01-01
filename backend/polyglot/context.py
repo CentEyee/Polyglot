@@ -23,6 +23,7 @@ class RunContext:
     settings: Settings
     base_sha: str = ""
     graph: CodeGraph | None = None
+    c_test_files: list[str] = field(default_factory=list)
     knowledge: Knowledge = field(default_factory=Knowledge)
     plan: Plan | None = None
     baseline: TestSummary = field(default_factory=TestSummary)

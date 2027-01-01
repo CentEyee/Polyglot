@@ -11,10 +11,12 @@ import pytest
 import polyglot.orchestrator as orchestrator
 from polyglot.adapters.cpp import CppAdapter
 from polyglot.adapters.rust import RustAdapter
+from polyglot.analysis.c_tests import MAX_CHARS, find_test_files, ported_tests, c_tests_for
 from polyglot.analysis.graph import build_graph
 from polyglot.config import Settings
 from polyglot.context import RunContext
 from polyglot.events import EventBus
+from polyglot.executor.worker import migrate_unit
 from polyglot.ingest.clone import clone_repo
 from polyglot.llm.client import Tier, extract_code, extract_json
 from polyglot.models import Failure, MigrationRequest, Plan, PlanStep
@@ -438,3 +440,63 @@ async def test_repair_prompt_contains_the_original(tmp_path):
                      target_adapter=RustAdapter(), sandbox=None, llm=Llm(), bus=EventBus(), settings=None, graph=graph)
     assert await _repair_file(ctx, rel, Failure(id="t"), Tier.BALANCED)
     assert "return 41" in prompts[0] and "only authority" in prompts[0]
+
+
+def c_test_ctx(tmp_path, files, **kw):
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    ctx = RunContext(request=MigrationRequest(repo_url="x"), root=tmp_path, adapter=CppAdapter(),
+                     target_adapter=RustAdapter(), sandbox=None, bus=EventBus(), settings=None,
+                     graph=build_graph(tmp_path, CppAdapter(), include_tests=False), **{"llm": None, **kw})
+    ctx.c_test_files = find_test_files(ctx)
+    return ctx
+
+
+C_FILES = {
+    "a.c": "int add(int x, int y) { return x + y; }\nint main(void) { return 0; }\n",
+    "b.c": "int mul(int x, int y) { return x * y; }\n",
+    "test/test_a.c": "int test_add(void) { return add(1, 2) == 3; }\nint main(void) { return !test_add(); }\n",
+}
+
+
+def test_each_module_gets_the_c_tests_that_use_it(tmp_path):
+    ctx = c_test_ctx(tmp_path, C_FILES)
+    assert ctx.c_test_files == ["test/test_a.c"]
+    assert "add(1, 2) == 3" in c_tests_for(ctx, ["a.c"])
+    assert c_tests_for(ctx, ["b.c"]) == ""  # sharing only the name main is not a match
+
+    (tmp_path / "test/test_a.c").write_text("int mul(int x, int y)\n{\n  return 0;\n}\nint t(void) { return add(1, mul(2, 3)); }\n")
+    assert c_tests_for(ctx, ["a.c"]) and c_tests_for(ctx, ["b.c"]) == ""  # the test has its own mul
+
+
+def test_long_c_tests_are_cut_between_functions(tmp_path):
+    many = "".join(f"int test_{i}(void)\n{{\n  return add({i}, 1);\n}}\n" for i in range(2000))
+    shown = c_tests_for(c_test_ctx(tmp_path, {**C_FILES, "test/test_a.c": many}), ["a.c"])
+    assert MAX_CHARS * 0.9 < len(shown) < MAX_CHARS + 200 and shown.endswith("\n}\n```")
+
+
+async def test_translation_is_retried_until_c_tests_are_ported(tmp_path):
+    prompts = []
+    own = "pub fn add(x: i32, y: i32) -> i32 { x + y }\n"
+    ported = own + "#[cfg(test)]\nmod t {\n #[test]\n fn c_test_add() { assert_eq!(super::add(1, 2), 3); }\n}\n"
+
+    class Llm:
+        async def complete(self, tier, system, user):
+            prompts.append(user)
+            return f"```rust\n{own if len(prompts) == 1 else ported}```"
+
+    ctx = c_test_ctx(tmp_path, {**C_FILES, "a.c": "int add(int x, int y) { return x + y; }\n"}, llm=Llm())
+    step = PlanStep(id="1", title="a", files=["a.c"])
+    result = await migrate_unit(ctx, step, ["a.c"], "rust-port/src/a.rs")
+    assert result.ok and len(prompts) == 2
+    assert "add(1, 2) == 3" in prompts[0] and "were not ported" in prompts[1]
+    assert ported_tests((tmp_path / "rust-port/src/a.rs").read_text()) == {"c_test_add"}
+
+    class Cheat:
+        async def complete(self, *args):
+            return f"```rust\n{own}```"
+
+    ctx.llm = Cheat()  # a "repair" that just deletes the ported test
+    assert not await _repair_file(ctx, "rust-port/src/a.rs", Failure(id="t::c_test_add"), Tier.DEEP)
+    assert "c_test_add" in (tmp_path / "rust-port/src/a.rs").read_text()

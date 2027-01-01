@@ -9,6 +9,7 @@ from pathlib import Path
 
 from polyglot.adapters.registry import detect_adapter, get_adapter
 from polyglot.adapters.rust import count_unsafe
+from polyglot.analysis.c_tests import find_test_files, ported_tests
 from polyglot.analysis.graph import build_graph, mark_deprecated
 from polyglot.analysis.signatures import collect_signatures
 from polyglot.config import Settings, redact
@@ -66,6 +67,7 @@ async def run_migration(
             base_branch = symref.partition("ref: refs/heads/")[2].split("\t")[0]
         # In a thread, so a big repo does not make the API unresponsive.
         ctx.graph = await asyncio.to_thread(build_graph, root, adapter, request.include_tests)
+        ctx.c_test_files = find_test_files(ctx)
         for rel in ctx.graph.files:
             ctx.originals[rel] = read_inside(root, rel)
         bus.emit("ingest.done", language=adapter.key, target=target.key, sha=ctx.base_sha,
@@ -120,6 +122,8 @@ async def run_migration(
         report.signatures = collect_signatures(root, ctx.graph)
         ctx.signatures = report.signatures
         report.unsafe_blocks = count_unsafe(root)
+        report.ported_tests = sum(len(ported_tests(read_inside(root, t)))
+                                  for t in {n.target_path for n in ctx.graph.files.values()})
         if not any(so.status == "done" for so in report.steps):
             report.status = "failed"
             report.notes.append("no step could be migrated and verified")

@@ -6,6 +6,7 @@ On exhaustion, implicated steps are reverted instead of shipping a red PR.
 """
 from __future__ import annotations
 
+from polyglot.analysis.c_tests import ported_tests, c_tests_for
 from polyglot.context import RunContext
 from polyglot.executor.codemods import ensure_rust_crate
 from polyglot.llm.client import Tier, extract_code
@@ -16,7 +17,8 @@ from polyglot.vcs import repo as git
 REPAIR_SYSTEM = """You repair a Rust file after a C/C++ → Rust migration broke `cargo test` or the build.
 Fix the root cause in the file shown. Keep the migration intent (do not revert to C).
 The original C/C++ is the only authority on behavior: the Rust must do what the C does, including its edge cases.
-Tests were written by a model and can be wrong. If a test expects something the C does not do, correct that
+Tests named c_* were ported from the project's own C tests. When one fails, compare it with the C test shown: if it
+says the same, the Rust code is wrong. The other tests were written by a model and can be wrong. If a test expects something the C does not do, correct that
 expectation and leave the code faithful to the C. Never delete a test or loosen it just to make it pass.
 Prefer safe Rust. Return the COMPLETE updated file in one fenced rust block.
 """
@@ -55,7 +57,11 @@ def original_sources(ctx: RunContext, rel: str) -> str:
     """The C/C++ a Rust module was translated from, so a repair cannot drift away from it."""
     files = [f for f in (ctx.graph.files if ctx.graph else {}) if ctx.target_path(f) == rel]
     blobs = [f"--- {f} ---\n```c\n{read_inside(ctx.root, f)}```" for f in files]
-    return "Original C/C++ it was translated from:\n" + "\n\n".join(blobs) + "\n\n" if blobs else ""
+    if not blobs:
+        return ""
+    tests = c_tests_for(ctx, files)
+    return ("Original C/C++ it was translated from:\n" + "\n\n".join(blobs) + "\n\n"
+            + (f"The project's own C tests:\n{tests}\n\n" if tests else ""))
 
 
 async def _repair_file(ctx: RunContext, rel: str, failure: Failure, tier: Tier) -> bool:
@@ -69,6 +75,8 @@ async def _repair_file(ctx: RunContext, rel: str, failure: Failure, tier: Tier) 
     )
     new = extract_code(await ctx.llm.complete(tier, REPAIR_SYSTEM, prompt))
     if ctx.target_adapter.check_syntax(new, rel) or new == source:
+        return False
+    if ported_tests(source) - ported_tests(new):  # dropping a real test is not a repair
         return False
     write_inside(ctx.root, rel, new)
     return True

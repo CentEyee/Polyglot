@@ -109,6 +109,7 @@ class RunReport(BaseModel):
     tests_after: TestSummary | None = None
     steps: list[StepOutcome] = Field(default_factory=list)
     signatures: list[SignatureChange] = Field(default_factory=list)
+    ported_tests: int = 0  # Rust tests carried over from the project's own C tests
     repair_iterations: int = 0
     files_changed: int = 0
     wall_seconds: float = 0.0
