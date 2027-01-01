@@ -71,7 +71,7 @@ function describe(e: RunEvent): Row | null {
         text: d.passed + d.failed > 0 ? `cargo test: ${d.passed} passed, ${d.failed + d.errors} failing`
           : d.errors ? "cargo test: the Rust code does not compile yet, so no tests ran"
           : "cargo test: no tests ran",
-        detail: (d.new_failures || []).length ? `${d.new_failures.length} to repair` : d.passed ? "clean" : "the crate has no tests",
+        detail: (d.new_failures || []).length ? `${d.new_failures.length} to repair: ${d.new_failures.slice(0, 8).join(", ")}${d.new_failures.length > 8 ? ", …" : ""}` : d.passed ? "clean" : "the crate has no tests",
         tone: (d.new_failures || []).length ? "bad" : d.passed ? "ok" : "warn",
       };
     case "repair.applied":
@@ -81,6 +81,11 @@ function describe(e: RunEvent): Row | null {
     default:
       return null;
   }
+}
+
+function rustText(p: Pair): string {
+  if (p.rust || !p.rejected) return p.rust || "";
+  return `// REMOVED from the crate: it did not pass cargo test, or it needs a module that did not.\n\n${p.rejected}`;
 }
 
 function load<T>(key: string, fallback: T): T {
@@ -678,9 +683,9 @@ export default function Home() {
                           <div>
                             <div className="codehead">
                               <span>{pair.target}</span>
-                              <span style={{ display: "flex", gap: 6 }}><CopyButton text={pair.rust || ""} /><span className="lang rust">Rust</span></span>
+                              <span style={{ display: "flex", gap: 6 }}><CopyButton text={rustText(pair)} /><span className="lang rust">Rust</span></span>
                             </div>
-                            <pre className="code">{pair.rust || "// not generated"}</pre>
+                            <pre className="code">{rustText(pair) || "// not generated"}</pre>
                           </div>
                         </div>
                       )}

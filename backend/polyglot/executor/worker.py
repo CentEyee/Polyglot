@@ -9,6 +9,7 @@ import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from polyglot.adapters.rust import without_tests
 from polyglot.analysis.c_tests import ported_tests, c_tests_for
 from polyglot.context import RunContext
 from polyglot.executor.codemods import REGISTRY, ensure_rust_crate
@@ -17,6 +18,8 @@ from polyglot.models import PlanStep, StepOutcome
 from polyglot.paths import read_inside, write_inside
 from polyglot.planner.dag import waves
 from polyglot.vcs import repo as git
+
+MAX_CONTRACT = 24_000  # characters of each dependency that are shown
 
 REWRITE_SYSTEM = """You are a senior engineer translating C/C++ translation units into SAFE idiomatic Rust.
 Rules:
@@ -50,7 +53,7 @@ def _prompt(ctx: RunContext, step: PlanStep, sources: dict[str, str], target: st
         t = ctx.target_path(d)
         text = read_inside(ctx.root, t)
         if text:
-            contract_parts.append(f"// {t}\n" + text[:2500])
+            contract_parts.append(f"// {t}\n" + without_tests(text)[:MAX_CONTRACT])
         elif d in ctx.graph.files:
             contract_parts.append(f"{d}: " + ", ".join(s.signature or s.name for s in ctx.graph.files[d].symbols[:20]))
     contract = "\n\n".join(contract_parts) or "(no in-repo dependencies translated yet)"
