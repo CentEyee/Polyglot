@@ -87,17 +87,18 @@ class RustAdapter(LanguageAdapter):
         ok_names = TEST_OK.findall(output)
         fail_names = TEST_FAIL.findall(output)
         failures = [
-            Failure(id=n, message=f"test {n} FAILED", files=_files_for_test(n, output, root), trace=output[-4000:])
+            Failure(id=n, message=f"test {n} FAILED", files=_files_for_test(n, output, root),
+                    trace=_test_section(n, output)[:3000] or output[-4000:])
             for n in fail_names
         ]
         compile_errors = [ln for ln in output.splitlines() if "error[" in ln or ln.strip().startswith("error:")]
         if compile_errors and not failures:
-            failures.append(Failure(
-                id="cargo-build",
-                message=compile_errors[0],
-                files=_files_with_errors(output, root),
-                trace=output[-4000:],
-            ))
+            # One failure per file, each with its own errors: the end of the output may only show another file's.
+            failures = [
+                Failure(id=f"cargo-build {rel}", message=errors[0].splitlines()[0], files=[rel],
+                        trace="\n\n".join(errors)[:8000])
+                for rel, errors in _errors_by_file(output, root).items()
+            ] or [Failure(id="cargo-build", message=compile_errors[0], trace=output[-4000:])]
         # cargo prints one summary per target: unit tests, integration tests, doc tests.
         totals = SUMMARY.findall(output)
         passed = sum(int(p) for p, _ in totals) if totals else len(ok_names)
@@ -127,23 +128,30 @@ def _existing(paths: list[str], root: Path) -> list[str]:
     return [r for r in dict.fromkeys(rels) if (root / r).is_file()]
 
 
-def _files_with_errors(output: str, root: Path) -> list[str]:
-    """Files rustc reports an error in. Warnings, and the notes under an error, name innocent files."""
-    paths = []
-    in_error = False
-    for line in output.splitlines():
-        if re.match(r"(error|warning)\b", line):
-            in_error = line.startswith("error")
-        elif in_error and (m := re.match(r"\s*--> (\S+\.rs):\d+", line)):
-            paths.append(m.group(1))
-            in_error = False
-    return _existing(paths, root)
+def without_tests(source: str) -> str:
+    """A module without its trailing test module: the part other modules can use."""
+    return re.split(r"^#\[cfg\(test\)\]\s*mod\b", source, maxsplit=1, flags=re.M)[0]
+
+
+def _errors_by_file(output: str, root: Path) -> dict[str, list[str]]:
+    """rustc's error messages, by the file each is in. Warnings, and the notes under an error, name innocent files."""
+    found: dict[str, list[str]] = {}
+    for block in re.split(r"^(?=(?:error|warning)\b)", output, flags=re.M):
+        m = re.search(r"^\s*--> (\S+\.rs):\d+", block, re.M) if block.startswith("error") else None
+        for rel in _existing([m.group(1)], root) if m else []:
+            if block.strip() not in found.setdefault(rel, []):  # the lib and its tests report the same errors
+                found[rel].append(block.strip())
+    return found
+
+
+def _test_section(name: str, output: str) -> str:
+    """What a failing test printed."""
+    return output.partition(f"---- {name} stdout ----")[2].split("\n---- ")[0].split("\nfailures:\n")[0].strip()
 
 
 def _files_for_test(name: str, output: str, root: Path) -> list[str]:
     """The module a failing test belongs to, plus wherever it panicked."""
     doc = re.match(r"(\S+\.rs) - ", name)
     paths = [doc.group(1) if doc else f"src/{name.split('::')[0]}.rs"]
-    section = output.partition(f"---- {name} stdout ----")[2].split("\n---- ")[0]
-    paths += re.findall(r"panicked at (\S+\.rs):\d+", section)
+    paths += re.findall(r"panicked at (\S+\.rs):\d+", _test_section(name, output))
     return _existing(paths, root)

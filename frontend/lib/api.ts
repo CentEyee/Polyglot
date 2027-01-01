@@ -111,4 +111,5 @@ export type Pair = {
   source: string;
   target: string;
   rust: string;
+  rejected?: string; // written, but removed because it did not pass
 };

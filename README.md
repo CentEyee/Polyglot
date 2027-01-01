@@ -31,7 +31,7 @@ repo ─► ingest ─► analyze ─► research ─► plan ─► translate �
 | 3. Research | Search Rust migration docs with Tavily and extract C → Rust mappings (skipped without a key) | `research/tavily.py` |
 | 4. Plan | The deep model proposes steps; the plan is checked against the real graph | `planner/` |
 | 5. Translate | Independent steps run in parallel "waves"; each step is its own git commit | `executor/` |
-| 6. Verify | Run `cargo test`, repair (4 rounds by default), then revert the modules that still have errors. Warnings alone never cause a revert | `verify/loop.py` |
+| 6. Verify | Run `cargo test`, repair (by default up to 4 rounds for compile errors and 4 for failing tests), then revert the modules that still have errors. Warnings alone never cause a revert | `verify/loop.py` |
 | 7. Deliver | Save the report, diff and side-by-side code; open a PR if asked | `orchestrator.py`, `vcs/pr.py` |
 
 A `.c` file and its matching header become one Rust module. Files with the same name in different folders stay separate (`net/util.c` → `net_util.rs`), and names Rust reserves get a prefix (`type.c` → `mod_type.rs`).
@@ -149,7 +149,7 @@ curl -X POST http://localhost:8000/runs \
   -d '{"repo_url": "https://github.com/owner/repo", "open_pr": false}'
 ```
 
-Optional fields: `ref` (branch or tag, default: the repo's default branch; pull requests for a tag go to the default branch), `instruction`, `max_repair_iters` (default 4), `open_pr` and `include_tests` (both default false).
+Optional fields: `ref` (branch or tag, default: the repo's default branch; pull requests for a tag go to the default branch), `instruction`, `max_repair_iters` (default 4, counted separately for compile errors and failing tests), `open_pr` and `include_tests` (both default false).
 
 ## Headless runs
 

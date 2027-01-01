@@ -177,7 +177,7 @@ async def _collect_code(ctx: RunContext) -> dict:
             pairs[target]["source_files"].append(rel)
         else:
             pairs[target] = {"source_files": [rel], "source": src, "target": target,
-                             "rust": read_inside(ctx.root, target)}
+                             "rust": read_inside(ctx.root, target), "rejected": ctx.rejected.get(target, "")}
     return {"diff": await git.diff(ctx.root, ctx.base_sha), "pairs": list(pairs.values())}
 
 

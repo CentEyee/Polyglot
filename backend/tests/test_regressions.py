@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import polyglot.orchestrator as orchestrator
+from polyglot.api.main import _collect_code
 from polyglot.adapters.cpp import CppAdapter
 from polyglot.adapters.rust import RustAdapter
 from polyglot.analysis.c_tests import MAX_CHARS, find_test_files, ported_tests, c_tests_for
@@ -438,7 +439,7 @@ async def test_repair_prompt_contains_the_original(tmp_path):
     (tmp_path / rel).write_text("pub fn a() -> i32 { 0 }\n")
     ctx = RunContext(request=MigrationRequest(repo_url="x"), root=tmp_path, adapter=CppAdapter(),
                      target_adapter=RustAdapter(), sandbox=None, llm=Llm(), bus=EventBus(), settings=None, graph=graph)
-    assert await _repair_file(ctx, rel, Failure(id="t"), Tier.BALANCED)
+    assert await _repair_file(ctx, rel, [Failure(id="t")], Tier.BALANCED)
     assert "return 41" in prompts[0] and "only authority" in prompts[0]
 
 
@@ -498,5 +499,107 @@ async def test_translation_is_retried_until_c_tests_are_ported(tmp_path):
             return f"```rust\n{own}```"
 
     ctx.llm = Cheat()  # a "repair" that just deletes the ported test
-    assert not await _repair_file(ctx, "rust-port/src/a.rs", Failure(id="t::c_test_add"), Tier.DEEP)
+    assert not await _repair_file(ctx, "rust-port/src/a.rs", [Failure(id="t::c_test_add")], Tier.DEEP)
     assert "c_test_add" in (tmp_path / "rust-port/src/a.rs").read_text()
+
+
+TWO_MODULES = {
+    "base.h": "int add(int x, int y);\n",
+    "base.c": '#include "base.h"\nint add(int x, int y) { return x + y; }\n',
+    "app.c": '#include "base.h"\nint twice(int x) { return add(x, x); }\n',
+}
+BUILD_ERRORS = (
+    "error[E0425]: cannot find value `first` in this scope\n --> src/base.rs:1:5\n\n"
+    "warning: unused\n --> src/lib.rs:1:1\n\n"
+    "error[E0308]: mismatched types\n --> src/app.rs:2:3\n" + "  | long note\n" * 600
+)
+TEST_ERRORS = (
+    "test base::t::c_one ... FAILED\ntest base::t::c_two ... FAILED\ntest app::t::fine ... ok\n\nfailures:\n\n"
+    "---- base::t::c_one stdout ----\nthread panicked at src/base.rs:9:5:\nfirst reason\n\n"
+    "---- base::t::c_two stdout ----\nthread panicked at src/base.rs:12:5:\nsecond reason\n\n"
+    "failures:\n    base::t::c_one\n    base::t::c_two\n\ntest result: FAILED. 1 passed; 2 failed; 0 ignored\n"
+)
+
+
+def test_each_file_gets_its_own_errors(tmp_path):
+    (tmp_path / "rust-port/src").mkdir(parents=True)
+    for name in ("base", "app", "lib"):
+        (tmp_path / f"rust-port/src/{name}.rs").write_text("")
+    _, failures = RustAdapter().parse_test_output(BUILD_ERRORS, tmp_path)
+    assert [f.files for f in failures] == [["rust-port/src/base.rs"], ["rust-port/src/app.rs"]]
+    assert "first" in failures[0].trace and "mismatched" not in failures[0].trace
+
+    _, failures = RustAdapter().parse_test_output(TEST_ERRORS, tmp_path)
+    assert "first reason" in failures[0].trace and "second reason" not in failures[0].trace
+    assert "second reason" in failures[1].trace and "test result" not in failures[1].trace
+
+
+class ScriptedCargo(OkSandbox):
+    def __init__(self, outputs):
+        self.outputs = outputs
+
+    async def run(self, cmd, cwd, timeout=600):
+        if cmd[:2] == ["cargo", "test"] and self.outputs:
+            return ExecResult(101, self.outputs.pop(0))
+        return await super().run(cmd, cwd, timeout)
+
+
+async def run_two_modules(tmp_path, outputs):
+    repairs = []
+
+    def handler(tier, system, user):
+        if "planning" in system:
+            return json.dumps({"summary": "s", "steps": [
+                {"id": "app", "title": "app", "files": ["app.c"], "depends_on": ["base"]},
+                {"id": "base", "title": "base", "files": ["base.h", "base.c"]}]})
+        n = len(repairs)
+        if "You repair" in system:
+            repairs.append(user)
+            n += 1
+        name = "base" if "rust-port/src/base.rs\n" in user.split("\nFile to repair: ")[-1].split("Write Rust module: ")[-1] else "app"
+        fn = "add(x: i32, y: i32) -> i32 { x + y }" if name == "base" else "twice(x: i32) -> i32 { add(x, x) }"
+        return f"```rust\npub fn {fn}\n// version {n}\n```"
+
+    settings = Settings(_env_file=None, workdir=str(tmp_path / "work"), tavily_api_key="", nebius_api_key="test")
+    report, ctx = await orchestrator.run_migration(
+        MigrationRequest(repo_url=str(make_repo(tmp_path, TWO_MODULES))), settings, ScriptedLLM(handler), EventBus(),
+        sandbox=ScriptedCargo(outputs))
+    return report, ctx, repairs
+
+
+async def test_compile_errors_do_not_use_up_the_rounds_for_failing_tests(tmp_path):
+    report, _, repairs = await run_two_modules(tmp_path, [BUILD_ERRORS] * 4 + [TEST_ERRORS] * 2)
+    assert report.status == "success", report.notes
+    assert report.repair_iterations == 6
+    # Dependencies are repaired first, and a dependent sees the result.
+    base, app = repairs[:2]
+    assert "File to repair: rust-port/src/base.rs" in base and "File to repair: rust-port/src/app.rs" in app
+    assert "Modules it uses:" in app and "pub fn add(x: i32" in app and "// version 1\n" in app
+    # All failing tests of a file are repaired together.
+    assert "first reason" in repairs[-1] and "second reason" in repairs[-1]
+
+
+async def test_repairs_end_and_the_rejected_code_is_kept(tmp_path):
+    report, ctx, repairs = await run_two_modules(tmp_path, [TEST_ERRORS] * 5)
+    assert report.repair_iterations == 4 and len(repairs) == 4
+    assert report.status == "failed"
+    assert not (ctx.root / "rust-port/src/base.rs").exists()
+    assert set(ctx.rejected) == {"rust-port/src/base.rs", "rust-port/src/app.rs"}
+    pairs = (await _collect_code(ctx))["pairs"]
+    assert all(p["rust"] == "" and "pub fn" in p["rejected"] for p in pairs)
+
+
+async def test_dependents_see_the_whole_interface_of_a_long_module(tmp_path):
+    prompts = []
+
+    class Llm:
+        async def complete(self, tier, system, user):
+            prompts.append(user)
+            return "```rust\npub fn twice(x: i32) -> i32 { x * 2 }\n```"
+
+    ctx = c_test_ctx(tmp_path, TWO_MODULES, llm=Llm())
+    (tmp_path / "rust-port/src").mkdir(parents=True)
+    (tmp_path / "rust-port/src/base.rs").write_text(
+        "// filler\n" * 600 + "pub fn add_late() {}\n\n#[cfg(test)]\nmod tests { /* hidden */ }\n")
+    await migrate_unit(ctx, PlanStep(id="1", title="app", files=["app.c"]), ["app.c"], "rust-port/src/app.rs")
+    assert "pub fn add_late()" in prompts[0] and "hidden" not in prompts[0]
