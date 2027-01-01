@@ -592,6 +592,7 @@ export default function Home() {
                 {report.status === "success" && (needsReview.length === 0
                   ? "Migration complete. The Rust crate builds and its tests are green."
                   : `${steps.length - needsReview.length} of ${steps.length} steps migrated, and their tests are green. Still needs a human: ${needsReview.map((s) => s.title).join("; ")}.`)}
+                {report.status === "success" && report.ported_tests > 0 && ` ${report.ported_tests} of the tests come from the project's own C tests.`}
                 {report.status === "partial" && "Partly migrated. Some steps were flagged for a human to review."}
                 {report.status === "failed" && "Migration did not finish cleanly. See the details below."}
               </span>

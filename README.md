@@ -48,7 +48,7 @@ All model calls go through [Nebius Token Factory](https://api.tokenfactory.nebiu
 
 The Nemotron 3 models (Ultra, Super and Nano) used at first were [retired by Nebius](https://docs.tokenfactory.nebius.com/model-deprecations-december-2026) in December 2026, and its recommended replacement for both Ultra and Super is the same model. Until you set a larger one for `LLM_DEEP`, moving from Balanced to Deep is just another attempt with the same model. Any other Token Factory model can be set for each tier, see [Configuration](#configuration).
 
-The C repo's `make test` is run for the baseline, but its test files are not translated unless you ask for it (or other code includes them). The model writes new Rust tests instead.
+The C repo's `make test` is run for the baseline, but its test files are not translated unless you ask for it (or other code includes them). Instead, the model is shown the C tests that use each module (up to 24,000 characters per module) and asked to port them as Rust tests named `c_…`, next to tests of its own. A repair that drops a ported test is rejected.
 
 ### Run results
 
@@ -232,7 +232,7 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/HACKATHON.md
 
 ## Limitations
 
-- **Passing tests are not proof of equal behavior.** The Rust tests are written by the model. Review the result before relying on it.
+- **Passing tests are not proof of equal behavior.** The model ports the C project's tests and writes its own, and it can get either wrong. Review the result before relying on it.
 - Each module is translated in one request, so very large source files may not come out well.
 - C is parsed with patterns, not a compiler, so heavy macros and complex C++ templates may be misread.
 - The C baseline only understands `make test`. Other build systems still migrate, but without a baseline.

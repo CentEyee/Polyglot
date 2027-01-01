@@ -9,6 +9,7 @@ import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from polyglot.analysis.c_tests import ported_tests, c_tests_for
 from polyglot.context import RunContext
 from polyglot.executor.codemods import REGISTRY, ensure_rust_crate
 from polyglot.llm.client import ESCALATE, TIER_BY_RISK, extract_code
@@ -23,6 +24,8 @@ Rules:
 - Preserve observable behavior. Prefer ownership, Option, Result, iterators. Avoid unsafe unless FFI or raw hardware requires it; if you use unsafe, wrap it in a tiny documented block.
 - Match already-translated dependency modules (names and types shown below).
 - Include `#[cfg(test)]` tests that lock the original C behavior when you can infer it.
+- If the project's own C tests are shown, port every one that exercises this module. Keep its inputs, the exact sequence
+  of calls (including repeated calls on the same state) and the expected results. Name each one c_<original name>.
 - Return the COMPLETE Rust module in a single fenced rust code block and nothing else.
 """
 
@@ -36,7 +39,8 @@ class FileResult:
     target: str = ""
 
 
-def _prompt(ctx: RunContext, step: PlanStep, sources: dict[str, str], target: str, feedback: list[str]) -> str:
+def _prompt(ctx: RunContext, step: PlanStep, sources: dict[str, str], target: str, feedback: list[str],
+            c_tests: str = "") -> str:
     bcs = "\n".join(
         f"- {b.symbol}: {b.description} -> {b.replacement}" for b in ctx.knowledge.breaking_changes[:20]
     ) or "(none listed)"
@@ -55,7 +59,8 @@ def _prompt(ctx: RunContext, step: PlanStep, sources: dict[str, str], target: st
     return (
         f"Migration: {ctx.request.instruction}\nStep: {step.title}\nNotes: {step.breaking_change}\n"
         f"Write Rust module: {target}\n\nMappings:\n{bcs}\n\nAlready-migrated dependencies:\n{contract}\n\n"
-        f"Source translation unit:\n{blobs}{fb}"
+        f"Source translation unit:\n{blobs}"
+        + (f"\n\nThe project's own C tests (port these):\n{c_tests}" if c_tests else "") + fb
     )
 
 
@@ -74,10 +79,11 @@ async def migrate_unit(ctx: RunContext, step: PlanStep, files: list[str], target
         if rel in ctx.graph.files:
             old_symbols |= {s.name for s in ctx.graph.files[rel].symbols}
     allowed = set(step.allowed_symbol_changes)
+    c_tests = c_tests_for(ctx, files)
     tier = TIER_BY_RISK[step.risk]
     feedback: list[str] = []
     for _ in range(3):
-        raw = await ctx.llm.complete(tier, REWRITE_SYSTEM, _prompt(ctx, step, sources, target, feedback))
+        raw = await ctx.llm.complete(tier, REWRITE_SYSTEM, _prompt(ctx, step, sources, target, feedback, c_tests))
         new = extract_code(raw)
         errors = ctx.target_adapter.check_syntax(new, target)
         if not errors:
@@ -89,6 +95,8 @@ async def migrate_unit(ctx: RunContext, step: PlanStep, files: list[str], target
             if lost and tier != TIER_BY_RISK["high"] and not feedback:
                 errors = [f"C symbol `{n}` has no Rust counterpart (rename it or list it in allowed_symbol_changes)"
                           for n in sorted(lost)[:8]]
+            if c_tests and not ported_tests(new) and not feedback:
+                errors = errors + ["the project's C tests were not ported: add them as #[test] functions named c_<original name>"]
         if not errors:
             write_inside(ctx.root, target, new)
             return FileResult(files[0], True, target=target)

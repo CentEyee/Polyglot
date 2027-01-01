@@ -27,7 +27,7 @@ def pr_body(req: MigrationRequest, plan: Plan, r: RunReport) -> str:
 {sigs}
 
 **C tests before:** {t(r.tests_before)}
-**Rust tests after:** {t(r.tests_after)}
+**Rust tests after:** {t(r.tests_after)}, of which {r.ported_tests} ported from the C tests
 **Repair iterations:** {r.repair_iterations}
 **Unsafe mentions:** {r.unsafe_blocks}
 **LLM calls:** {r.llm_calls} ({r.calls_by_tier}) — **Wall time:** {r.wall_seconds:.0f}s
